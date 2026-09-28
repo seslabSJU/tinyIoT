@@ -5393,7 +5393,7 @@ int deregister_remote_annc(RTNode* target_rtnode, cJSON* delete_at_list, cJSON* 
 			o2pt->ty = target_rtnode->ty + 10000;
 			o2pt->rqi = strdup("delete-annc");
 			o2pt->rvi = CSE_RVI;
-			forwarding_onem2m_resource(o2pt, find_csr_rtnode_by_uri(at->valuestring));
+			send_onem2m_request(o2pt, at->valuestring);
 			int rsc = o2pt->rsc;
 			free_o2pt(o2pt);
 
@@ -5727,7 +5727,7 @@ void announce_to_annc(oneM2MPrimitive *o2pt, RTNode *target_rtnode, cJSON *prev_
 		}
 		logger("UTIL", LOG_LEVEL_INFO, "announce update -> %s", at->valuestring);
 		req->to = strdup(at->valuestring);
-		forwarding_onem2m_resource(req, find_csr_rtnode_by_uri(at->valuestring));
+		send_onem2m_request(req, at->valuestring);
 		free(req->to);
 		req->to = NULL;
 	}

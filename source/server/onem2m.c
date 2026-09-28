@@ -643,7 +643,7 @@ int delete_process(oneM2MPrimitive *o2pt, RTNode *rtnode)
 		deannc_o2pt->rvi = CSE_RVI;
 		deannc_o2pt->isForwarding = true;
 
-		forwarding_onem2m_resource(deannc_o2pt, find_csr_rtnode_by_uri(at->valuestring));
+		send_onem2m_request(deannc_o2pt, at->valuestring);
 		free_o2pt(deannc_o2pt);
 	}
 
@@ -1848,6 +1848,14 @@ static void remove_at_entry_for_csi(cJSON *resource_obj, const char *csi)
 	}
 }
 
+// Base for an announcement to the Hosting CSE itself: our own <CSEBase>
+static int create_self_annc_base(char *target_csi, char **base_url)
+{
+	(void)target_csi;
+	*base_url = strdup("/" CSE_BASE_RI "/" CSE_BASE_NAME);
+	return 0;
+}
+
 /**
  * creating remote annc
  * @param parent_rtnode parent resource node
@@ -1910,6 +1918,11 @@ char *create_remote_annc(oneM2MPrimitive *o2pt, RTNode *parent_rtnode, cJSON *ob
 		free(target_csi);
 		return NULL;
 	}
+
+	// Announcement to the Hosting CSE itself: the annc goes directly under our <CSEBase>
+	bool to_self = isSpRelativeLocal(target_csi);
+	if (to_self)
+		create_base = create_self_annc_base;
 
 	// R2 only: announcing a <remoteCSE> itself skips the base lookup. create_remote_csra()
 	// announces a <remoteCSE> (through the neighbor), so looking up a base here would recurse.
@@ -1984,8 +1997,8 @@ char *create_remote_annc(oneM2MPrimitive *o2pt, RTNode *parent_rtnode, cJSON *ob
 		}
 	}
 
-	RTNode *csr = find_csr_rtnode_by_uri(at);
-	if (!csr)
+	RTNode *csr = to_self ? NULL : find_csr_rtnode_by_uri(at);
+	if (!csr && !to_self)
 	{
 		logger("UTIL", LOG_LEVEL_ERROR, "at target not found");
 		free(parent_target);
@@ -2032,7 +2045,7 @@ char *create_remote_annc(oneM2MPrimitive *o2pt, RTNode *parent_rtnode, cJSON *ob
 
 		annc_o2pt->request_pc = root;
 		annc_o2pt->isForwarding = true;
-		int rsc = forwarding_onem2m_resource(annc_o2pt, csr);
+		int rsc = send_onem2m_request(annc_o2pt, parent_target);
 
 		if (rsc < 4000)
 		{
@@ -2137,6 +2150,25 @@ char *create_remote_annc(oneM2MPrimitive *o2pt, RTNode *parent_rtnode, cJSON *ob
 	free(parent_target);
 	free(target_csi);
 	return result;
+}
+
+/**
+ * @brief Send a CSE-originated request to an SP-relative `target`: processed
+ *        locally when it addresses this CSE (e.g. announcement to the Hosting
+ *        CSE itself), forwarded to the next-hop CSE otherwise.
+ * @return response status code, also stored in o2pt->rsc
+ */
+int send_onem2m_request(oneM2MPrimitive *o2pt, char *target)
+{
+	if (isSpRelativeLocal(target))
+	{
+		o2pt->isForwarding = false;
+		if (o2pt->rcn == 0)
+			o2pt->rcn = RCN_ATTRIBUTES;
+		route(o2pt);
+		return o2pt->rsc;
+	}
+	return forwarding_onem2m_resource(o2pt, find_csr_rtnode_by_uri(target));
 }
 
 /**
