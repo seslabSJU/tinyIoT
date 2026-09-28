@@ -23,6 +23,7 @@ void free_o2pt(oneM2MPrimitive* o2pt);
 void free_all_resource(RTNode* rtnode);
 bool isExpired(RTNode* rtnode);
 
+cJSON* modified_attributes(cJSON* before, cJSON* after, cJSON* req);
 void update_resource(cJSON* old_obj, cJSON* new_obj);
 int parsePoa(char* poa_str, Protocol* prot, char** host, int* port, char** path);
 RTNode* get_rtnode(oneM2MPrimitive* o2pt);

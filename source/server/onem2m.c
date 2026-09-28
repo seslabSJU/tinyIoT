@@ -1121,6 +1121,13 @@ int update_onem2m_resource(oneM2MPrimitive *o2pt, RTNode *target_rtnode)
 
 	cJSON *prev_aa = cJSON_Duplicate(cJSON_GetObjectItem(target_rtnode->obj, "aa"), 1);
 	cJSON *upd_body_snap = cJSON_Duplicate(getResource(o2pt->request_pc, target_rtnode->ty), 1);
+	// rcn=modifiedAttributes needs the resource and the request as they were before the handler ran
+	cJSON *rcn9_before = NULL, *rcn9_req = NULL;
+	if (o2pt->rcn == RCN_MODIFIED_ATTRIBUTES && o2pt->request_pc && o2pt->request_pc->child)
+	{
+		rcn9_before = cJSON_Duplicate(target_rtnode->obj, 1);
+		rcn9_req = cJSON_Duplicate(o2pt->request_pc->child, 1);
+	}
 
 	switch (ty)
 	{
@@ -1206,6 +1213,15 @@ int update_onem2m_resource(oneM2MPrimitive *o2pt, RTNode *target_rtnode)
 	}
 	if (rsc < RSC_BAD_REQUEST)
 		announce_to_annc(o2pt, target_rtnode, prev_aa, upd_body_snap);
+	if (rsc < RSC_BAD_REQUEST && rcn9_before)
+	{
+		cJSON *root = cJSON_CreateObject();
+		cJSON_AddItemToObject(root, rcn9_req->string, modified_attributes(rcn9_before, target_rtnode->obj, rcn9_req));
+		cJSON_Delete(o2pt->response_pc);
+		o2pt->response_pc = root;
+	}
+	cJSON_Delete(rcn9_before);
+	cJSON_Delete(rcn9_req);
 	cJSON_Delete(prev_aa);
 	cJSON_Delete(upd_body_snap);
 	return rsc;

@@ -2531,16 +2531,14 @@ int make_response_body(oneM2MPrimitive* o2pt, RTNode* target_rtnode)
 				pjson2 = cJSON_GetObjectItem(o2pt->request_pc, get_resource_key(target_rtnode->ty));
 				pjson3 = cJSON_GetObjectItem(root, get_resource_key(target_rtnode->ty));
 			}
-			// 수정 후
+			// only what the CSE assigned or changed relative to the request
 			if (pjson2 && pjson3) {
-				pjson = NULL;
-				cJSON_ArrayForEach(pjson, pjson2){
-					cJSON_DeleteItemFromObject(pjson3, pjson->string);
-				}
+				cJSON_ReplaceItemInObject(root, pjson3->string, modified_attributes(pjson2, pjson3, pjson2));
 			}
 		}
 		else
 		{
+			// UPDATE: replaced in update_onem2m_resource(), which holds the pre-update resource
 			root = cJSON_Duplicate(o2pt->request_pc, true);
 		}
 		break;
@@ -4053,6 +4051,40 @@ int notify_to_nu(RTNode* sub_rtnode, cJSON* noti_cjson, int net)
 
 	free_o2pt(o2pt);
 	return RSC_OK;
+}
+
+/**
+ * @brief Content for rcn=modifiedAttributes: the attributes of `after` that the
+ *        CSE assigned or changed relative to `before`, minus those whose value is
+ *        exactly what the request provided. Attributes removed by the CSE are
+ *        reported as null.
+ * @param before CREATE: the request content; UPDATE: the resource before the update
+ * @param after  the resource as stored
+ * @param req    the request content
+ * @return new object (caller owns)
+ */
+cJSON* modified_attributes(cJSON* before, cJSON* after, cJSON* req)
+{
+	cJSON* res = cJSON_CreateObject();
+	cJSON* v = NULL;
+	cJSON_ArrayForEach(v, after)
+	{
+		cJSON* old = cJSON_GetObjectItem(before, v->string);
+		cJSON* asked = cJSON_GetObjectItem(req, v->string);
+		if ((old && cJSON_Compare(v, old, true)) || (asked && cJSON_Compare(v, asked, true)))
+			continue;
+		cJSON_AddItemToObject(res, v->string, cJSON_Duplicate(v, true));
+	}
+	cJSON_ArrayForEach(v, before)
+	{
+		if (cJSON_GetObjectItem(after, v->string))
+			continue;
+		cJSON* asked = cJSON_GetObjectItem(req, v->string);
+		if (asked && cJSON_IsNull(asked))
+			continue;	// removal was what the request asked for
+		cJSON_AddItemToObject(res, v->string, cJSON_CreateNull());
+	}
+	return res;
 }
 
 void update_resource(cJSON* old_obj, cJSON* new_obj)
