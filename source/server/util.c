@@ -5533,30 +5533,53 @@ static void annc_copy(cJSON *dst, cJSON *src, const char *name)
 		cJSON_AddItemToObject(dst, name, cJSON_Duplicate(v, true));
 }
 
+static void addr_list_to_sp_relative(cJSON *list)
+{
+	cJSON *e;
+	cJSON_ArrayForEach(e, list)
+	{
+		// "all" is a keyword, not an address
+		if (!cJSON_IsString(e) || !e->valuestring || !strcmp(e->valuestring, "all"))
+			continue;
+		char *sp = toSpRelative(e->valuestring);
+		if (sp)
+		{
+			cJSON_SetValuestring(e, sp);
+			free(sp);
+		}
+	}
+}
+
+// The annc lives on the remote CSE, which resolves CSE-relative IDs against its
+// own tree: acpi must point back to the ACPs hosted here, and pv/pvs acor must
+// name originators relative to this CSE.
+static void annc_ids_to_sp_relative(cJSON *annc)
+{
+	addr_list_to_sp_relative(cJSON_GetObjectItem(annc, "acpi"));
+
+	const char *privs[] = { "pv", "pvs" };
+	for (int i = 0; i < 2; i++)
+	{
+		cJSON *acr;
+		cJSON_ArrayForEach(acr, cJSON_GetObjectItem(cJSON_GetObjectItem(annc, privs[i]), "acr"))
+			addr_list_to_sp_relative(cJSON_GetObjectItem(acr, "acor"));
+	}
+}
+
 int build_annc_attrs(cJSON *dst, cJSON *src, ResourceType ty)
 {
 	const char *const *ma = annc_ma_fields(ty);
 	for (int i = 0; ma && ma[i]; i++)
 		annc_copy(dst, src, ma[i]);
 
-	// the annc lives on the remote CSE: acpi must point back to the ACPs hosted here
 	cJSON *a;
-	cJSON_ArrayForEach(a, cJSON_GetObjectItem(dst, "acpi"))
-	{
-		char *sp = cJSON_IsString(a) ? toSpRelative(a->valuestring) : NULL;
-		if (sp)
-		{
-			cJSON_SetValuestring(a, sp);
-			free(sp);
-		}
-	}
-
 	cJSON_ArrayForEach(a, cJSON_GetObjectItem(src, "aa"))
 	{
 		if (cJSON_IsString(a) && a->valuestring && annc_attr_is_oa(ty, a->valuestring))
 			annc_copy(dst, src, a->valuestring);
 		// non-OA entries are silently ignored (already filtered by validate_aa)
 	}
+	annc_ids_to_sp_relative(dst);
 	return 0;
 }
 
@@ -5653,16 +5676,7 @@ void announce_to_annc(oneM2MPrimitive *o2pt, RTNode *target_rtnode, cJSON *prev_
 		cJSON_AddItemToObject(resource, it->valuestring, cJSON_CreateNull());
 	}
 
-	// the annc lives on the remote CSE: acpi must point back to the ACPs hosted here
-	cJSON_ArrayForEach(it, cJSON_GetObjectItem(resource, "acpi"))
-	{
-		char *sp = cJSON_IsString(it) ? toSpRelative(it->valuestring) : NULL;
-		if (sp)
-		{
-			cJSON_SetValuestring(it, sp);
-			free(sp);
-		}
-	}
+	annc_ids_to_sp_relative(resource);
 
 	if (cJSON_GetArraySize(resource) == 0)
 	{
