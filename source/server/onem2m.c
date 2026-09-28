@@ -2009,7 +2009,8 @@ char *create_remote_annc(oneM2MPrimitive *o2pt, RTNode *parent_rtnode, cJSON *ob
 		cJSON *root = cJSON_CreateObject();
 		cJSON *annc = cJSON_CreateObject();
 		cJSON_AddItemToObject(root, get_resource_key(ty + 10000), annc);
-		sprintf(buf, "/%s/%s/%s", CSE_BASE_RI, parent_rtnode->uri, cJSON_GetObjectItem(obj, "rn")->valuestring);
+		// lnk: SP-relative unstructured ID of the original resource
+		snprintf(buf, sizeof(buf), "/%s/%s", CSE_BASE_RI, cJSON_GetObjectItem(obj, "ri")->valuestring);
 		cJSON_AddItemToObject(annc, "lnk", cJSON_CreateString(buf));
 
 		// Mandatory-Announced + Optionally-Announced (aa) attributes.
