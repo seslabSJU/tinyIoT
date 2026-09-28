@@ -222,7 +222,8 @@ int validate_acp(oneM2MPrimitive *o2pt, cJSON *acp, Operation op)
         }
     }
 
-    validate_aa(o2pt, acp, RT_ACP);
+    if (validate_aa(o2pt, acp, RT_ACP) != RSC_OK)
+        return o2pt->rsc;
 
     return RSC_OK;
 }

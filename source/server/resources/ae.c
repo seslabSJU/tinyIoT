@@ -229,7 +229,8 @@ int validate_ae(oneM2MPrimitive *o2pt, cJSON *ae, Operation op)
         }
     }
 #if CSE_RVI >= RVI_3
-    validate_aa(o2pt, ae, RT_AE);
+    if (validate_aa(o2pt, ae, RT_AE) != RSC_OK)
+        return o2pt->rsc;
 #endif
 
     if ((pjson = cJSON_GetObjectItem(ae, "at")))

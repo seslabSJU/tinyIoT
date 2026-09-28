@@ -5583,19 +5583,36 @@ int build_annc_attrs(cJSON *dst, cJSON *src, ResourceType ty)
 	return 0;
 }
 
-void validate_aa(oneM2MPrimitive *o2pt, cJSON *resource, ResourceType ty)
+// Whether `name` is an attribute of resource type `ty` at all (announceable or not).
+// A type missing from ATTRIBUTES is not checked (treated as known).
+static bool is_resource_attribute(ResourceType ty, const char *name)
+{
+	extern cJSON *ATTRIBUTES;
+	cJSON *attrs = cJSON_GetObjectItem(ATTRIBUTES, get_resource_key(ty));
+	if (!attrs)
+		return true;
+	return cJSON_GetObjectItem(attrs, name) || cJSON_GetObjectItem(cJSON_GetObjectItem(ATTRIBUTES, "general"), name);
+}
+
+int validate_aa(oneM2MPrimitive *o2pt, cJSON *resource, ResourceType ty)
 {
 	cJSON *aa = cJSON_GetObjectItem(resource, "aa");
 	if (!aa || cJSON_IsNull(aa))
-		return;
+		return RSC_OK;
 
 	cJSON *kept = cJSON_CreateArray();
 	cJSON *e = NULL;
 	cJSON_ArrayForEach(e, aa)   // no-op if `aa` is not an array
 	{
-		if (cJSON_IsString(e) && e->valuestring && annc_attr_is_oa(ty, e->valuestring))
+		if (!cJSON_IsString(e) || !e->valuestring || !(annc_attr_is_oa(ty, e->valuestring) || is_resource_attribute(ty, e->valuestring)))
+		{
+			// not an attribute of this resource type (incl. malformed names)
+			cJSON_Delete(kept);
+			return handle_error(o2pt, RSC_BAD_REQUEST, "attribute `aa` is invalid");
+		}
+		if (annc_attr_is_oa(ty, e->valuestring))
 			cJSON_AddItemToArray(kept, cJSON_CreateString(e->valuestring));
-		// NA / MA / unknown / non-string -> silently dropped
+		// existing but NA / MA attributes -> silently dropped
 	}
 
 	if (cJSON_GetArraySize(kept) > 0)
@@ -5614,6 +5631,7 @@ void validate_aa(oneM2MPrimitive *o2pt, cJSON *resource, ResourceType ty)
 			// CREATE: just don't store `aa` at all (no `aa: null` in the response)
 			cJSON_DeleteItemFromObject(resource, "aa");
 	}
+	return RSC_OK;
 }
 
 void announce_to_annc(oneM2MPrimitive *o2pt, RTNode *target_rtnode, cJSON *prev_aa, cJSON *upd_body)
@@ -6243,7 +6261,8 @@ int validate_fcnt(oneM2MPrimitive *o2pt, cJSON *fcnt, Operation op)
 		}
 	}
 
-	validate_aa(o2pt, fcnt, RT_FCNT);
+	if (validate_aa(o2pt, fcnt, RT_FCNT) != RSC_OK)
+		return o2pt->rsc;
 
 	return RSC_OK;
 }
