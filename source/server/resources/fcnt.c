@@ -146,67 +146,31 @@ int create_fcnt(oneM2MPrimitive *o2pt, RTNode *parent_rtnode)
 		}
 	}
 
-	bool parent_was_announced = false;
+	// create_remote_annc() resolves the anchor itself: the parent's own announcement
+	// when it has one, the <CSEBase> base otherwise. Passing the real parent is what
+	// every other announceable resource does.
 	cJSON *final_at = cJSON_CreateArray();
-
-	if (parent_rtnode->ty == RT_AE || parent_rtnode->ty == RT_CNT || parent_rtnode->ty == RT_FCNT)
+	if (handle_annc_create(o2pt, parent_rtnode, fcnt, cJSON_GetObjectItem(fcnt, "at"), final_at) == -1)
 	{
-		cJSON *parent_at = cJSON_GetObjectItem(parent_rtnode->obj, "at");
-		if(parent_at && cJSON_GetArraySize(parent_at) > 0)
-		{
-			parent_was_announced = true;
-		}
+		if (customAttrs) cJSON_Delete(customAttrs);
+		cJSON_Delete(root);
+		cJSON_Delete(final_at);
+		return handle_error(o2pt, RSC_BAD_REQUEST, "invalid attribute in `aa`");
 	}
 
-	if (parent_was_announced)
+	if (cJSON_GetArraySize(final_at) > 0)
 	{
-		if (handle_annc_create(o2pt, parent_rtnode, fcnt, cJSON_GetObjectItem(fcnt, "at"), final_at) == -1)
-		{
-			if (customAttrs) cJSON_Delete(customAttrs);
-			cJSON_Delete(root);
-			cJSON_Delete(final_at);
-			return handle_error(o2pt, RSC_BAD_REQUEST, "invalid attribute in `aa`");
-		}
-
-		if (cJSON_GetArraySize(final_at) > 0)
-		{
-			cJSON_DeleteItemFromObject(fcnt, "at");
-			cJSON_AddItemToObject(fcnt, "at", final_at);
-		}
-		else
-		{
-			// Nothing was announced, so the requested `at` must not be stored:
-			// every other resource type drops the attribute here, and keeping
-			// the requested list would advertise announcements that were never
-			// made.
-			cJSON_Delete(final_at);
-			cJSON_DeleteItemFromObject(fcnt, "at");
-		}
+		cJSON_DeleteItemFromObject(fcnt, "at");
+		cJSON_AddItemToObject(fcnt, "at", final_at);
 	}
 	else
 	{
-		if (handle_annc_create(o2pt, parent_rtnode->parent, fcnt, cJSON_GetObjectItem(fcnt, "at"), final_at) == -1)
-		{
-			if (customAttrs) cJSON_Delete(customAttrs);
-			cJSON_Delete(root);
-			cJSON_Delete(final_at);
-			return handle_error(o2pt, RSC_BAD_REQUEST, "invalid attribute in `aa`");
-		}
-
-		if (cJSON_GetArraySize(final_at) > 0)
-		{
-			cJSON_DeleteItemFromObject(fcnt, "at");
-			cJSON_AddItemToObject(fcnt, "at", final_at);
-		}
-		else
-		{
-			// Nothing was announced, so the requested `at` must not be stored:
-			// every other resource type drops the attribute here, and keeping
-			// the requested list would advertise announcements that were never
-			// made.
-			cJSON_Delete(final_at);
-			cJSON_DeleteItemFromObject(fcnt, "at");
-		}
+		// Nothing was announced, so the requested `at` must not be stored:
+		// every other resource type drops the attribute here, and keeping
+		// the requested list would advertise announcements that were never
+		// made.
+		cJSON_Delete(final_at);
+		cJSON_DeleteItemFromObject(fcnt, "at");
 	}
 
 	cJSON_AddNumberToObject(fcnt, "st", 0);

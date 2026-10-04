@@ -805,7 +805,9 @@ int create_onem2m_resource(oneM2MPrimitive *o2pt, RTNode *parent_rtnode)
 	if (e == -1)
 		return o2pt->rsc;
 
-	if (o2pt->ty != RT_FCNT && o2pt->ty != RT_FCIN)
+	// <flexContainer> and its announced variant carry specialization-specific
+	// attributes, which are not in the ATTRIBUTES template
+	if (o2pt->ty != RT_FCNT && o2pt->ty != RT_FCIN && o2pt->ty != RT_FCNTA)
 	{
 		if (!is_attr_valid(o2pt->request_pc, o2pt->ty, err_msg))
 		{
@@ -828,6 +830,8 @@ int create_onem2m_resource(oneM2MPrimitive *o2pt, RTNode *parent_rtnode)
 	}
 
 	cJSON *pjson = cJSON_GetObjectItem(o2pt->request_pc, get_resource_key(o2pt->ty));
+	if (!pjson && o2pt->ty == RT_FCNTA)
+		pjson = getResource(o2pt->request_pc, o2pt->ty);
 	if (!pjson && o2pt->ty == RT_FCNT)
 	{
 		cJSON *item = o2pt->request_pc->child;
@@ -935,6 +939,7 @@ int create_onem2m_resource(oneM2MPrimitive *o2pt, RTNode *parent_rtnode)
 	case RT_CINA:
 	case RT_GRPA:
 	case RT_TSA:
+	case RT_FCNTA:
 		logger("O2M", LOG_LEVEL_INFO, "Create ANNC");
 		rsc = create_annc(o2pt, parent_rtnode);
 		break;
@@ -1105,7 +1110,9 @@ int update_onem2m_resource(oneM2MPrimitive *o2pt, RTNode *target_rtnode)
 	if (e == -1)
 		return o2pt->rsc;
 
-	if (o2pt->ty != RT_FCNT && o2pt->ty != RT_FCIN)
+	// <flexContainer> and its announced variant carry specialization-specific
+	// attributes, which are not in the ATTRIBUTES template
+	if (o2pt->ty != RT_FCNT && o2pt->ty != RT_FCIN && o2pt->ty != RT_FCNTA)
 	{
 		if (!is_attr_valid(o2pt->request_pc, o2pt->ty, err_msg))
 		{
@@ -2037,8 +2044,8 @@ char *create_remote_annc(oneM2MPrimitive *o2pt, RTNode *parent_rtnode, cJSON *ob
 
 		cJSON *root = cJSON_CreateObject();
 		cJSON *annc = cJSON_CreateObject();
-		char annc_key[128];
-		get_annc_resource_key(obj, ty, annc_key, sizeof(annc_key));
+		char annc_key_buf[128];
+		const char *annc_key = get_annc_resource_key(obj, ty, annc_key_buf, sizeof(annc_key_buf));
 		cJSON_AddItemToObject(root, annc_key, annc);
 		// lnk: SP-relative unstructured ID of the original resource
 		snprintf(buf, sizeof(buf), "/%s/%s", CSE_BASE_RI, cJSON_GetObjectItem(obj, "ri")->valuestring);

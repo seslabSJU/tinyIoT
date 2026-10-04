@@ -23,6 +23,8 @@ int create_annc(oneM2MPrimitive *o2pt, RTNode *parent_rtnode)
         break;
     case RT_CSRA:
         break;
+    case RT_FCNTA:
+        break;
     case RT_CNTA:
         break;
     case RT_GRPA:
@@ -34,7 +36,13 @@ int create_annc(oneM2MPrimitive *o2pt, RTNode *parent_rtnode)
     }
 
     cJSON *root = cJSON_Duplicate(o2pt->request_pc, 1);
-    cJSON *resource = cJSON_GetObjectItem(root, get_resource_key(o2pt->ty));
+    // getResource(): a <flexContainerAnnc> arrives under its specialization key
+    cJSON *resource = getResource(root, o2pt->ty);
+    if (!resource)
+    {
+        cJSON_Delete(root);
+        return handle_error(o2pt, RSC_BAD_REQUEST, "resource type is invalid");
+    }
 
     add_general_attribute(resource, parent_rtnode, o2pt->ty);
 
@@ -51,6 +59,19 @@ int create_annc(oneM2MPrimitive *o2pt, RTNode *parent_rtnode)
     sprintf(ptr, "%s/%s", get_uri_rtnode(parent_rtnode), rn->valuestring);
     // Save to DB
     int result = db_store_resource(resource, ptr);
+
+    // <flexContainerAnnc> keeps its specialization attributes in a column of their own
+    if (result == 1 && o2pt->ty == RT_FCNTA)
+    {
+        cJSON *customAttrs = extract_custom_attributes(resource);
+        if (customAttrs)
+        {
+            cJSON *ri = cJSON_GetObjectItem(resource, "ri");
+            if (ri && cJSON_IsString(ri))
+                db_store_fcnt_custom_attributes(ri->valuestring, customAttrs);
+            cJSON_Delete(customAttrs);
+        }
+    }
 
     if (result != 1)
     {
@@ -70,7 +91,7 @@ int create_annc(oneM2MPrimitive *o2pt, RTNode *parent_rtnode)
     add_child_resource_tree(parent_rtnode, child_rtnode);
 
     make_response_body(o2pt, child_rtnode);
-    cJSON_DetachItemFromObject(root, get_resource_key(o2pt->ty));
+    cJSON_DetachItemViaPointer(root, resource);
     cJSON_Delete(root);
 
     return o2pt->rsc = RSC_CREATED;
@@ -80,7 +101,7 @@ int update_annc(oneM2MPrimitive *o2pt, RTNode *target_rtnode)
 {
     int rsc;
     char invalid_key[][8] = {"ty", "pi", "ri", "rn", "ct"};
-    cJSON *req_src = cJSON_GetObjectItem(o2pt->request_pc, get_resource_key(o2pt->ty));
+    cJSON *req_src = getResource(o2pt->request_pc, o2pt->ty);
     int invalid_key_size = sizeof(invalid_key) / (8 * sizeof(char));
     for (int i = 0; i < invalid_key_size; i++)
     {
@@ -154,7 +175,20 @@ int update_annc(oneM2MPrimitive *o2pt, RTNode *target_rtnode)
 
     update_resource(target_rtnode->obj, req_src);
 
-    result = db_update_resource(req_src, cJSON_GetObjectItem(target_rtnode->obj, "ri")->valuestring, target_rtnode->ty);
+    char *annc_ri = cJSON_GetObjectItem(target_rtnode->obj, "ri")->valuestring;
+    result = db_update_resource(req_src, annc_ri, target_rtnode->ty);
+
+    // specialization attributes live in a column of their own, so db_update_resource()
+    // does not see them; write the merged set back
+    if (target_rtnode->ty == RT_FCNTA)
+    {
+        cJSON *customAttrs = extract_custom_attributes(target_rtnode->obj);
+        if (customAttrs)
+        {
+            db_update_fcnt_custom_attributes(annc_ri, customAttrs);
+            cJSON_Delete(customAttrs);
+        }
+    }
 
     make_response_body(o2pt, target_rtnode);
 

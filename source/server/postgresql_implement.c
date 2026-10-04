@@ -298,6 +298,13 @@ static const table_def_t table_definitions[] = {
      "lnk VARCHAR(100), cs INT, cr VARCHAR(45), cnf VARCHAR(45), st VARCHAR(45), con TEXT, ast INT, "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
+    {"fcntA",
+     "CREATE TABLE IF NOT EXISTS fcntA ( id INTEGER, "
+     "lnk VARCHAR(100), cnd VARCHAR(255), oref VARCHAR(100), nl VARCHAR(45), cr VARCHAR(45), ast INT, "
+     "st INT, cs INT, fcied INT, mni INT, mbs INT, mia INT, cni INT, cbs INT, "
+     "custom_attrs TEXT, loc TEXT, daci VARCHAR(200), "
+     "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
+    },
     {"tsA",
      "CREATE TABLE IF NOT EXISTS tsA ( id INTEGER, "
      "lnk VARCHAR(100), cr VARCHAR(45), mni INT, mbs INT, mia INT, cni INT, cbs INT, "
@@ -418,6 +425,13 @@ static const table_def_t table_definitions[] = {
     {"cinA",
      "CREATE TABLE IF NOT EXISTS cinA ( id INTEGER, "
      "lnk TEXT, cs INT, cr TEXT, cnf TEXT, st TEXT, con TEXT, ast INT, "
+     "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
+    },
+    {"fcntA",
+     "CREATE TABLE IF NOT EXISTS fcntA ( id INTEGER, "
+     "lnk TEXT, cnd TEXT, oref TEXT, nl TEXT, cr TEXT, ast INT, "
+     "st INT, cs INT, fcied INT, mni INT, mbs INT, mia INT, cni INT, cbs INT, "
+     "custom_attrs JSONB, loc TEXT, daci TEXT, "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
     {"tsA",
@@ -648,6 +662,9 @@ char *get_table_name(ResourceType ty)
     case RT_GRPA:
         tableName = "grpA";
         break;
+    case RT_FCNTA:
+        tableName = "fcntA";
+        break;
     case RT_TSA:
         tableName = "tsA";
         break;
@@ -749,7 +766,7 @@ cJSON *db_get_resource_by_uri(char *uri, ResourceType ty)
     PQclear(res);
 
     // For FlexContainer/FlexContainerInstance, merge custom_attrs into the main resource object
-    if (ty == RT_FCNT || ty == RT_FCIN) {
+    if (ty == RT_FCNT || ty == RT_FCIN || ty == RT_FCNTA) {
         cJSON *custom_attrs = cJSON_GetObjectItem(resource, "custom_attrs");
         if (custom_attrs && cJSON_IsObject(custom_attrs)) {
             // Merge each custom attribute into the main resource
@@ -848,7 +865,7 @@ cJSON *db_get_resource(char *ri, ResourceType ty)
     PQclear(res);
 
     // For FlexContainer/FlexContainerInstance, merge custom_attrs into the main resource object
-    if (ty == RT_FCNT || ty == RT_FCIN) {
+    if (ty == RT_FCNT || ty == RT_FCIN || ty == RT_FCNTA) {
         cJSON *custom_attrs = cJSON_GetObjectItem(resource, "custom_attrs");
         if (custom_attrs && cJSON_IsObject(custom_attrs)) {
             // Merge each custom attribute into the main resource
@@ -1473,7 +1490,7 @@ RTNode *db_get_all_resource_as_rtnode()
         cJSON_DeleteItemFromObject(json, "id");
 
         // FCNT: custom_attrs를 top-level로 병합 후 제거 (db_get_resource와 동일)
-        if (ty == RT_FCNT) {
+        if (ty == RT_FCNT || ty == RT_FCNTA) {
             cJSON *custom_attrs = cJSON_GetObjectItem(json, "custom_attrs");
             if (custom_attrs && cJSON_IsObject(custom_attrs)) {
                 cJSON *item = NULL;
@@ -2524,6 +2541,21 @@ int db_store_fcnt_custom_attributes(const char *ri, cJSON *customAttrs)
     }
 
     PQclear(res);
+
+    sprintf(sql, "UPDATE fcntA SET custom_attrs = '%s'::jsonb WHERE id = (SELECT id FROM general WHERE ri = '%s');",
+            escaped_json, ri);
+
+    logger("DB", LOG_LEVEL_DEBUG, "db_store_fcnt_custom_attributes SQL (FCNTA): %s", sql);
+
+    res = PQexec(pg_conn, sql);
+    if (PQresultStatus(res) != PGRES_COMMAND_OK) {
+        logger("DB", LOG_LEVEL_ERROR, "Failed to store FCNTA custom attributes: %s", PQerrorMessage(pg_conn));
+        PQclear(res);
+        free(escaped_json);
+        return 0;
+    }
+
+    PQclear(res);
     free(escaped_json);
     return 1;
 }
@@ -2540,7 +2572,7 @@ cJSON *db_get_fcnt_custom_attributes(const char *ri)
     }
 
     char sql[1024] = {0};
-    sprintf(sql, "SELECT COALESCE(fcnt.custom_attrs, fcin.custom_attrs) AS custom_attrs FROM general LEFT JOIN fcnt ON general.id = fcnt.id LEFT JOIN fcin ON general.id = fcin.id WHERE general.ri = '%s';", ri);
+    sprintf(sql, "SELECT COALESCE(fcnt.custom_attrs, fcin.custom_attrs, fcntA.custom_attrs) AS custom_attrs FROM general LEFT JOIN fcnt ON general.id = fcnt.id LEFT JOIN fcin ON general.id = fcin.id LEFT JOIN fcntA ON general.id = fcntA.id WHERE general.ri = '%s';", ri);
 
     logger("DB", LOG_LEVEL_DEBUG, "db_get_fcnt_custom_attributes SQL: %s", sql);
 

@@ -51,6 +51,17 @@ static const char* get_fcnt_response_key(cJSON *fcnt_obj, ResourceType ty) {
 	return get_resource_key(ty);
 }
 
+/**
+ * @brief Response key for a <flexContainer> or its announced variant. The announced
+ *        variant is "<specialization>Annc", which has to be composed, so the caller
+ *        provides the buffer.
+ */
+static const char* fcnt_key(cJSON *obj, ResourceType ty, char *buf, size_t buflen) {
+	if (ty == RT_FCNTA)
+		return get_annc_resource_key(obj, ty, buf, buflen);
+	return get_fcnt_response_key(obj, ty);
+}
+
 static const char* get_fcin_response_key(cJSON *parent_fcnt_obj) {
 	cJSON *cnd = parent_fcnt_obj ? cJSON_GetObjectItem(parent_fcnt_obj, "cnd") : NULL;
 	if (cnd && cJSON_IsString(cnd)) {
@@ -185,6 +196,9 @@ ResourceType http_parse_object_type(header_t* headers)
 		break;
 	case 10009:
 		ty = RT_GRPA;
+		break;
+	case 10028:
+		ty = RT_FCNTA;
 		break;
 	case 10029:
 		ty = RT_TSA;
@@ -444,6 +458,13 @@ ResourceType parse_object_type_cjson(cJSON* cjson)
 				// For update requests, 'cnd' might not be present
 				if (strchr(item->string, ':'))
 				{
+					// "<specialization>Annc" is the announced variant
+					size_t len = strlen(item->string);
+					if (len > 4 && !strcmp(item->string + len - 4, "Annc"))
+					{
+						ty = RT_FCNTA;
+						break;
+					}
 					cJSON *cnd = cJSON_GetObjectItem(item, "cnd");
 					if (cnd && cnd->type == cJSON_String)
 					{
@@ -2407,10 +2428,11 @@ int make_response_body(oneM2MPrimitive* o2pt, RTNode* target_rtnode)
 		root = NULL;
 		break;
 	case RCN_ATTRIBUTES:
-		if (target_rtnode->ty == RT_FCNT)
+		if (target_rtnode->ty == RT_FCNT || target_rtnode->ty == RT_FCNTA)
 		{
 			// For FlexContainer, resolve the SDT shortname from `cnd`
-			const char *key = get_fcnt_response_key(target_rtnode->obj, target_rtnode->ty);
+			char kbuf[128];
+			const char *key = fcnt_key(target_rtnode->obj, target_rtnode->ty, kbuf, sizeof(kbuf));
 			cJSON *fcnt_copy = cJSON_Duplicate(target_rtnode->obj, true);
 			sanitize_fcnt_response(fcnt_copy);
 			cJSON_AddItemToObject(root, key, fcnt_copy);
@@ -2511,10 +2533,11 @@ int make_response_body(oneM2MPrimitive* o2pt, RTNode* target_rtnode)
 		}
 		if (o2pt->op == OP_CREATE)
 		{
-			if (target_rtnode->ty == RT_FCNT)
+			if (target_rtnode->ty == RT_FCNT || target_rtnode->ty == RT_FCNTA)
 			{
 				// For FlexContainer, resolve the SDT shortname from `cnd`
-				const char *key = get_fcnt_response_key(target_rtnode->obj, target_rtnode->ty);
+				char kbuf[128];
+				const char *key = fcnt_key(target_rtnode->obj, target_rtnode->ty, kbuf, sizeof(kbuf));
 				cJSON *fcnt_copy = cJSON_Duplicate(target_rtnode->obj, true);
 				sanitize_fcnt_response(fcnt_copy);
 				cJSON_AddItemToObject(root, key, fcnt_copy);
@@ -2603,9 +2626,10 @@ int make_response_body_retrieve(oneM2MPrimitive* o2pt, RTNode* target_rtnode, cJ
 	cJSON *pjson = NULL;
 	PIMap *pi_map = NULL;
 
+	char target_kbuf[128];
 	const char *target_key = get_resource_key(target_rtnode->ty);
-	if (target_rtnode->ty == RT_FCNT) {
-		target_key = get_fcnt_response_key(target_rtnode->obj, target_rtnode->ty);
+	if (target_rtnode->ty == RT_FCNT || target_rtnode->ty == RT_FCNTA) {
+		target_key = fcnt_key(target_rtnode->obj, target_rtnode->ty, target_kbuf, sizeof(target_kbuf));
 	} else if (target_rtnode->ty == RT_FCIN && target_rtnode->parent && target_rtnode->parent->ty == RT_FCNT) {
 		target_key = get_fcin_response_key(target_rtnode->parent->obj);
 	}
@@ -3475,7 +3499,22 @@ cJSON* getResource(cJSON* root, ResourceType ty)
 	case RT_FCIN:
 		return cJSON_GetObjectItem(root, "m2m:fcin");
 	case RT_FCNTA:
-		return cJSON_GetObjectItem(root, "m2m:fcntA");
+	{
+		cJSON *res = cJSON_GetObjectItem(root, "m2m:fcntA");
+		if (!res)
+		{
+			cJSON *item = root->child;
+			while (item)
+			{
+				size_t len = item->string ? strlen(item->string) : 0;
+				if (item->type == cJSON_Object && len > 4 && strchr(item->string, ':') &&
+					!strcmp(item->string + len - 4, "Annc"))
+					return item;
+				item = item->next;
+			}
+		}
+		return res;
+	}
 	case RT_TS:
 		return cJSON_GetObjectItem(root, "m2m:ts");
 	case RT_TSI:
@@ -6133,7 +6172,7 @@ bool is_standard_fcnt_attribute(const char *attrName)
 	};
 
 	const char *fcnt_attrs[] = {
-		"cnd", "or", "oref", "nl", "st", "cs", "_sn",
+		"cnd", "or", "oref", "nl", "st", "cs", "_sn", "lnk",
 		"fcied", "mni", "mbs", "mia", "cni", "cbs", "daci", "ast",
 		"custom_attrs", "org", NULL
 	};
