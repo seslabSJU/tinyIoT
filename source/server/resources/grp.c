@@ -281,7 +281,7 @@ int validate_grp(oneM2MPrimitive *o2pt, cJSON *grp)
     cJSON_DeleteItemFromObject(grp, "mid");
     cJSON_AddItemToObject(grp, "mid", final_mid);
 
-    if (validate_aa(o2pt, grp, RT_GRP) != RSC_OK)
+    if (validate_aa(o2pt, grp, RT_GRP, NULL) != RSC_OK)
         return o2pt->rsc;
     return RSC_OK;
 }
@@ -607,7 +607,7 @@ int validate_grp_update(oneM2MPrimitive *o2pt, cJSON *grp_old, cJSON *grp_new)
         }
     }
 
-    if (validate_aa(o2pt, grp_new, RT_GRP) != RSC_OK)
+    if (validate_aa(o2pt, grp_new, RT_GRP, NULL) != RSC_OK)
         return o2pt->rsc;
     return RSC_OK;
 }

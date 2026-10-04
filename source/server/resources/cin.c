@@ -225,7 +225,7 @@ int validate_cin(oneM2MPrimitive *o2pt, cJSON *parent_cnt, cJSON *cin, Operation
             return handle_error(o2pt, RSC_BAD_REQUEST, "attribute `cnf` is invalid");
         }
     }
-    if (validate_aa(o2pt, cin, RT_CIN) != RSC_OK)
+    if (validate_aa(o2pt, cin, RT_CIN, NULL) != RSC_OK)
         return o2pt->rsc;
 
     return RSC_OK;

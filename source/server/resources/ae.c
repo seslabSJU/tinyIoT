@@ -229,7 +229,7 @@ int validate_ae(oneM2MPrimitive *o2pt, cJSON *ae, Operation op)
         }
     }
 #if CSE_RVI >= RVI_3
-    if (validate_aa(o2pt, ae, RT_AE) != RSC_OK)
+    if (validate_aa(o2pt, ae, RT_AE, NULL) != RSC_OK)
         return o2pt->rsc;
 #endif
 

@@ -5596,31 +5596,41 @@ static bool str_in(const char *const *list, const char *n)
 static bool annc_attr_is_ma(ResourceType ty, const char *n) { return str_in(annc_ma_fields(ty), n); }
 
 /**
- * @brief A <flexContainer>'s specialization-specific attributes ([customAttribute],
- *        TS-0001 table 9.6.35-2) are OA. Their names come from the specialization
- *        rather than from ANNC_ATTR_TABLE, so any name that is not a fixed
- *        <flexContainer> attribute is one of them. Whether the specialization really
- *        defines it is checked by sdt_validate_fcnt() on CREATE/UPDATE.
+ * @brief Is `n` a specialization-specific attribute ([customAttribute], TS-0001 table
+ *        9.6.35-2) of the <flexContainer> specialization `cnd`? Those are OA, but their
+ *        names come from the specialization rather than from ANNC_ATTR_TABLE, so they
+ *        are looked up in the SDT definition the same way sdt_validate_fcnt() does.
+ * @param cnd containerDefinition of the resource, NULL if unknown
  */
-static bool annc_attr_is_fcnt_custom(ResourceType ty, const char *n)
+static bool annc_attr_is_fcnt_custom(ResourceType ty, const char *cnd, const char *n)
 {
-	return (ty == RT_FCNT || ty == RT_FCNTA) && !is_standard_fcnt_attribute(n);
-}
-
-static bool annc_attr_is_oa(ResourceType ty, const char *n)
-{
-	return str_in(annc_oa_fields(ty), n) || annc_attr_is_fcnt_custom(ty, n);
-}
-
-// `announcedAttribute` is a list of xs:NCName (TS-0004 table 6.3.6-1)
-static bool is_ncname(const char *s)
-{
-	if (!s || !*s || (!isalpha((unsigned char)*s) && *s != '_'))
+	if ((ty != RT_FCNT && ty != RT_FCNTA) || !cnd || is_standard_fcnt_attribute(n))
 		return false;
-	for (const char *p = s + 1; *p; p++)
-		if (!isalnum((unsigned char)*p) && !strchr("-._", *p))
-			return false;
-	return true;
+
+	SDTDef *def = sdt_find_by_cnd(cnd);
+	if (!def || !def->attributes)
+		return false;
+
+	cJSON *attr_def = NULL;
+	cJSON_ArrayForEach(attr_def, def->attributes)
+	{
+		cJSON *sname = cJSON_GetObjectItem(attr_def, "sname");
+		if (cJSON_IsString(sname) && sname->valuestring && !strcmp(sname->valuestring, n))
+			return true;
+	}
+	return false;
+}
+
+static bool annc_attr_is_oa(ResourceType ty, const char *cnd, const char *n)
+{
+	return str_in(annc_oa_fields(ty), n) || annc_attr_is_fcnt_custom(ty, cnd, n);
+}
+
+// containerDefinition of `obj`, or NULL: only a <flexContainer> has one
+static const char *resource_cnd(cJSON *obj)
+{
+	cJSON *cnd = cJSON_GetObjectItem(obj, "cnd");
+	return (cJSON_IsString(cnd) && cnd->valuestring) ? cnd->valuestring : NULL;
 }
 
 /**
@@ -5697,7 +5707,7 @@ int build_annc_attrs(cJSON *dst, cJSON *src, ResourceType ty)
 	cJSON *a;
 	cJSON_ArrayForEach(a, cJSON_GetObjectItem(src, "aa"))
 	{
-		if (cJSON_IsString(a) && a->valuestring && annc_attr_is_oa(ty, a->valuestring))
+		if (cJSON_IsString(a) && a->valuestring && annc_attr_is_oa(ty, resource_cnd(src), a->valuestring))
 			annc_copy(dst, src, a->valuestring);
 		// non-OA entries are silently ignored (already filtered by validate_aa)
 	}
@@ -5716,24 +5726,34 @@ static bool is_resource_attribute(ResourceType ty, const char *name)
 	return cJSON_GetObjectItem(attrs, name) || cJSON_GetObjectItem(cJSON_GetObjectItem(ATTRIBUTES, "general"), name);
 }
 
-int validate_aa(oneM2MPrimitive *o2pt, cJSON *resource, ResourceType ty)
+/**
+ * @brief Filter `aa` down to the OA attributes of `resource`, rejecting names that are
+ *        not attributes of the type at all (TS-0001 10.2.13.7).
+ * @param stored on UPDATE, the stored resource: `resource` is then only the request
+ *        content, which for a <flexContainer> does not carry the `cnd` the
+ *        specialization attributes are looked up by. NULL on CREATE.
+ */
+int validate_aa(oneM2MPrimitive *o2pt, cJSON *resource, ResourceType ty, cJSON *stored)
 {
 	cJSON *aa = cJSON_GetObjectItem(resource, "aa");
 	if (!aa || cJSON_IsNull(aa))
 		return RSC_OK;
 
+	const char *cnd = resource_cnd(resource);
+	if (!cnd && stored)
+		cnd = resource_cnd(stored);
+
 	cJSON *kept = cJSON_CreateArray();
 	cJSON *e = NULL;
 	cJSON_ArrayForEach(e, aa)   // no-op if `aa` is not an array
 	{
-		if (!cJSON_IsString(e) || !is_ncname(e->valuestring) ||
-			!(annc_attr_is_oa(ty, e->valuestring) || is_resource_attribute(ty, e->valuestring)))
+		if (!cJSON_IsString(e) || !e->valuestring ||
+			!(annc_attr_is_oa(ty, cnd, e->valuestring) || is_resource_attribute(ty, e->valuestring)))
 		{
-			// malformed name, or not an attribute of this resource type
 			cJSON_Delete(kept);
 			return handle_error(o2pt, RSC_BAD_REQUEST, "attribute `aa` is invalid");
 		}
-		if (annc_attr_is_oa(ty, e->valuestring))
+		if (annc_attr_is_oa(ty, cnd, e->valuestring))
 			cJSON_AddItemToArray(kept, cJSON_CreateString(e->valuestring));
 		// existing but NA / MA attributes -> silently dropped
 	}
@@ -5800,7 +5820,7 @@ void announce_to_annc(oneM2MPrimitive *o2pt, RTNode *target_rtnode, cJSON *prev_
 	cJSON_ArrayForEach(it, new_aa)
 	{
 		if (!cJSON_IsString(it) || !it->valuestring) continue;
-		if (!annc_attr_is_oa(ty, it->valuestring)) continue;
+		if (!annc_attr_is_oa(ty, resource_cnd(src), it->valuestring)) continue;
 		if (cJSON_GetObjectItem(resource, it->valuestring)) continue;
 		if ((v = cJSON_GetObjectItem(src, it->valuestring)))
 			cJSON_AddItemToObject(resource, it->valuestring, cJSON_Duplicate(v, true));
@@ -6271,7 +6291,7 @@ int validate_custom_attributes(const char *shortname, cJSON *customAttrs, const 
 	return RSC_OK;
 }
 
-int validate_fcnt(oneM2MPrimitive *o2pt, cJSON *fcnt, Operation op)
+int validate_fcnt(oneM2MPrimitive *o2pt, cJSON *fcnt, Operation op, cJSON *stored)
 {
 	cJSON *pjson = NULL;
 	if (!fcnt)
@@ -6385,7 +6405,7 @@ int validate_fcnt(oneM2MPrimitive *o2pt, cJSON *fcnt, Operation op)
 		}
 	}
 
-	if (validate_aa(o2pt, fcnt, RT_FCNT) != RSC_OK)
+	if (validate_aa(o2pt, fcnt, RT_FCNT, stored) != RSC_OK)
 		return o2pt->rsc;
 
 	return RSC_OK;

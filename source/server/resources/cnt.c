@@ -234,7 +234,7 @@ int validate_cnt(oneM2MPrimitive *o2pt, cJSON *cnt, Operation op)
         return RSC_BAD_REQUEST;
     }
 
-    if (validate_aa(o2pt, cnt, RT_CNT) != RSC_OK)
+    if (validate_aa(o2pt, cnt, RT_CNT, NULL) != RSC_OK)
         return o2pt->rsc;
 
     return RSC_OK;

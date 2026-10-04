@@ -122,7 +122,7 @@ int create_fcnt(oneM2MPrimitive *o2pt, RTNode *parent_rtnode)
 
 	add_general_attribute(fcnt, parent_rtnode, RT_FCNT);
 
-	rsc = validate_fcnt(o2pt, fcnt, OP_CREATE);
+	rsc = validate_fcnt(o2pt, fcnt, OP_CREATE, NULL);
 	if (rsc != RSC_OK)
 	{
 		if (customAttrs) cJSON_Delete(customAttrs);
@@ -391,7 +391,7 @@ int update_fcnt(oneM2MPrimitive *o2pt, RTNode *target_rtnode)
 		}
 	}
 
-	result = validate_fcnt(o2pt, m2m_fcnt, OP_UPDATE);
+	result = validate_fcnt(o2pt, m2m_fcnt, OP_UPDATE, target_rtnode->obj);
 
 	if (result != RSC_OK)
 	{

@@ -57,7 +57,7 @@ int handle_annc_create(oneM2MPrimitive* o2pt, RTNode* parent_rtnode, cJSON* reso
 int handle_annc_update(oneM2MPrimitive* o2pt, RTNode* target_rtnode, cJSON* at_obj, cJSON* final_at);
 void process_annc_at_update(oneM2MPrimitive* o2pt, RTNode* target_rtnode, cJSON* body);
 int build_annc_attrs(cJSON* dst, cJSON* src, ResourceType ty);
-int validate_aa(oneM2MPrimitive* o2pt, cJSON* resource, ResourceType ty);
+int validate_aa(oneM2MPrimitive* o2pt, cJSON* resource, ResourceType ty, cJSON* stored);
 void announce_to_annc(oneM2MPrimitive* o2pt, RTNode* target_rtnode, cJSON* prev_aa, cJSON* upd_body);
 int create_remote_cba(char* poa, char** cbA_url);
 char* discover_ri_by_lnk(RTNode* csr, const char* parent_uri, ResourceType ty, const char* lnk_value);
@@ -225,7 +225,7 @@ bool is_standard_fcnt_attribute(const char *attrName);
 cJSON *extract_custom_attributes(cJSON *fcnt);
 int validate_shortname_cnd(const char *shortname, const char *cnd, char **error_msg);
 int validate_custom_attributes(const char *shortname, cJSON *customAttrs, const char *cnd, char **error_msg);
-int validate_fcnt(oneM2MPrimitive *o2pt, cJSON *fcnt, Operation op);
+int validate_fcnt(oneM2MPrimitive *o2pt, cJSON *fcnt, Operation op, cJSON *stored);
 int calculate_content_size(cJSON *customAttrs);
 void increment_parent_statetag(RTNode *parent_rtnode);
 
