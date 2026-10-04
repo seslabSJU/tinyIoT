@@ -5555,7 +5555,58 @@ static bool str_in(const char *const *list, const char *n)
 }
 
 static bool annc_attr_is_ma(ResourceType ty, const char *n) { return str_in(annc_ma_fields(ty), n); }
-static bool annc_attr_is_oa(ResourceType ty, const char *n) { return str_in(annc_oa_fields(ty), n); }
+
+/**
+ * @brief A <flexContainer>'s specialization-specific attributes ([customAttribute],
+ *        TS-0001 table 9.6.35-2) are OA. Their names come from the specialization
+ *        rather than from ANNC_ATTR_TABLE, so any name that is not a fixed
+ *        <flexContainer> attribute is one of them. Whether the specialization really
+ *        defines it is checked by sdt_validate_fcnt() on CREATE/UPDATE.
+ */
+static bool annc_attr_is_fcnt_custom(ResourceType ty, const char *n)
+{
+	return (ty == RT_FCNT || ty == RT_FCNTA) && !is_standard_fcnt_attribute(n);
+}
+
+static bool annc_attr_is_oa(ResourceType ty, const char *n)
+{
+	return str_in(annc_oa_fields(ty), n) || annc_attr_is_fcnt_custom(ty, n);
+}
+
+// `announcedAttribute` is a list of xs:NCName (TS-0004 table 6.3.6-1)
+static bool is_ncname(const char *s)
+{
+	if (!s || !*s || (!isalpha((unsigned char)*s) && *s != '_'))
+		return false;
+	for (const char *p = s + 1; *p; p++)
+		if (!isalnum((unsigned char)*p) && !strchr("-._", *p))
+			return false;
+	return true;
+}
+
+/**
+ * @brief Resource key of the announced variant of `obj`. A <flexContainer> announces
+ *        as "<specialization>Annc" (TS-0004 table 6.3.4.2.1-1, annex J), e.g.
+ *        "cod:tempe" -> "cod:tempeAnnc"; every other type uses the fixed short name
+ *        of its announced resource type.
+ * @param ty resource type of `obj` (original or announced variant)
+ * @param buf caller-provided buffer, used only for the <flexContainer> case
+ * @return key, either static or `buf`
+ */
+const char *get_annc_resource_key(cJSON *obj, ResourceType ty, char *buf, size_t buflen)
+{
+	ResourceType annc_ty = (ty > 10000) ? ty : ty + 10000;
+	if (annc_ty == RT_FCNTA)
+	{
+		const char *sn = get_fcnt_response_key(obj, RT_FCNT);
+		if (sn && strcmp(sn, get_resource_key(RT_FCNT)))
+		{
+			snprintf(buf, buflen, "%sAnnc", sn);
+			return buf;
+		}
+	}
+	return get_resource_key(annc_ty);
+}
 
 // Copy `name` from `src` to `dst` (deep, once) if present on `src`.
 static void annc_copy(cJSON *dst, cJSON *src, const char *name)
@@ -5636,9 +5687,10 @@ int validate_aa(oneM2MPrimitive *o2pt, cJSON *resource, ResourceType ty)
 	cJSON *e = NULL;
 	cJSON_ArrayForEach(e, aa)   // no-op if `aa` is not an array
 	{
-		if (!cJSON_IsString(e) || !e->valuestring || !(annc_attr_is_oa(ty, e->valuestring) || is_resource_attribute(ty, e->valuestring)))
+		if (!cJSON_IsString(e) || !is_ncname(e->valuestring) ||
+			!(annc_attr_is_oa(ty, e->valuestring) || is_resource_attribute(ty, e->valuestring)))
 		{
-			// not an attribute of this resource type (incl. malformed names)
+			// malformed name, or not an attribute of this resource type
 			cJSON_Delete(kept);
 			return handle_error(o2pt, RSC_BAD_REQUEST, "attribute `aa` is invalid");
 		}
@@ -5736,7 +5788,8 @@ void announce_to_annc(oneM2MPrimitive *o2pt, RTNode *target_rtnode, cJSON *prev_
 	}
 
 	cJSON *root = cJSON_CreateObject();
-	cJSON_AddItemToObject(root, get_resource_key(ty + 10000), resource);
+	char annc_key[128];
+	cJSON_AddItemToObject(root, get_annc_resource_key(src, ty, annc_key, sizeof(annc_key)), resource);
 
 	char *come_from = strdup(o2pt->fr ? o2pt->fr : "");
 	oneM2MPrimitive *req = (oneM2MPrimitive *)calloc(1, sizeof(oneM2MPrimitive));

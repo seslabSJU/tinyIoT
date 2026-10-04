@@ -2037,7 +2037,9 @@ char *create_remote_annc(oneM2MPrimitive *o2pt, RTNode *parent_rtnode, cJSON *ob
 
 		cJSON *root = cJSON_CreateObject();
 		cJSON *annc = cJSON_CreateObject();
-		cJSON_AddItemToObject(root, get_resource_key(ty + 10000), annc);
+		char annc_key[128];
+		get_annc_resource_key(obj, ty, annc_key, sizeof(annc_key));
+		cJSON_AddItemToObject(root, annc_key, annc);
 		// lnk: SP-relative unstructured ID of the original resource
 		snprintf(buf, sizeof(buf), "/%s/%s", CSE_BASE_RI, cJSON_GetObjectItem(obj, "ri")->valuestring);
 		cJSON_AddItemToObject(annc, "lnk", cJSON_CreateString(buf));
@@ -2065,11 +2067,18 @@ char *create_remote_annc(oneM2MPrimitive *o2pt, RTNode *parent_rtnode, cJSON *ob
 
 		if (rsc < 4000)
 		{
-			cJSON *annc_obj = cJSON_GetObjectItem(annc_o2pt->response_pc, get_resource_key(ty + 10000));
-			char *annc_ri = cJSON_GetObjectItem(annc_obj, "ri")->valuestring;
-			char out_buf[256];
-			snprintf(out_buf, sizeof(out_buf), "%s/%s", target_csi, annc_ri);
-			result = strdup(out_buf);
+			cJSON *annc_obj = cJSON_GetObjectItem(annc_o2pt->response_pc, annc_key);
+			cJSON *annc_ri = annc_obj ? cJSON_GetObjectItem(annc_obj, "ri") : NULL;
+			if (cJSON_IsString(annc_ri) && annc_ri->valuestring)
+			{
+				char out_buf[256];
+				snprintf(out_buf, sizeof(out_buf), "%s/%s", target_csi, annc_ri->valuestring);
+				result = strdup(out_buf);
+			}
+			else
+			{
+				logger("UTIL", LOG_LEVEL_ERROR, "annc created but `%s/ri` missing in the response", annc_key);
+			}
 			free_o2pt(annc_o2pt);
 			break;
 		}
