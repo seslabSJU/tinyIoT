@@ -197,45 +197,53 @@ void respond(int slot)
     int rcvd;
     char buffer[BUF_SIZE] = {0};
     buf[slot] = malloc(BUF_SIZE * sizeof(char));
+
+    if (!req || !buf[slot])
+    {
+        logger("HTTP", LOG_LEVEL_ERROR, "out of memory");
+        free(req);
+        free(buf[slot]);
+        buf[slot] = NULL;
+        return;
+    }
+
     // leave room for the terminator written below
     rcvd = recv(clients[slot], buf[slot], BUF_SIZE - 1, 0);
 
     if (rcvd < 0)
     { // receive error
         logger("HTTP", LOG_LEVEL_ERROR, "recv() error");
-        return;
     }
     else if (rcvd == 0)
     { // receive socket closed
         logger("HTTP", LOG_LEVEL_ERROR, "Client disconnected unexpectedly");
-        return;
     }
-    // message received
-    buf[slot][rcvd] = '\0';
-    logger("HTTP", LOG_LEVEL_DEBUG, "\n\n%s\n", buf[slot]);
-    memcpy(buffer, buf[slot], rcvd);
-    buffer[rcvd] = '\0';
+    else
+    { // message received
+        buf[slot][rcvd] = '\0';
+        logger("HTTP", LOG_LEVEL_DEBUG, "\n\n%s\n", buf[slot]);
+        memcpy(buffer, buf[slot], rcvd);
+        buffer[rcvd] = '\0';
 
-    if (!parse_http_request(req, buffer, (size_t)rcvd))
-    {
-        free(buf[slot]);
-        buf[slot] = NULL;
-        free_HTTPRequest(req);
-        return;
+        if (parse_http_request(req, buffer, (size_t)rcvd))
+        {
+            if (req->payload_size > 0 && ((req->payload == NULL) || strlen(req->payload) == 0))
+            { // if there is payload but it is not in the buffer
+                if (req->payload != NULL)
+                    free(req->payload);
+                req->payload = (char *)calloc(MAX_PAYLOAD_SIZE, sizeof(char));
+                recv(clients[slot], req->payload, MAX_PAYLOAD_SIZE, 0); // receive payload
+            }
+
+            if (req->payload)
+                normalize_payload(req->payload);
+
+            // call router
+            handle_http_request(req, slot);
+        }
     }
-    if (req->payload_size > 0 && ((req->payload == NULL) || strlen(req->payload) == 0))
-    { // if there is payload but it is not in the buffer
-        if (req->payload != NULL)
-            free(req->payload);
-        req->payload = (char *)calloc(MAX_PAYLOAD_SIZE, sizeof(char));
-        recv(clients[slot], req->payload, MAX_PAYLOAD_SIZE, 0); // receive payload
-    }
 
-    if (req->payload)
-        normalize_payload(req->payload);
-
-    // call router
-    handle_http_request(req, slot);
+    // single cleanup path: every exit above falls through to here
     free(buf[slot]);
     buf[slot] = NULL;
     free_HTTPRequest(req);
@@ -407,7 +415,9 @@ void handle_http_request(HTTPRequest *req, int slotno)
         if (!parse_qs(qs)) {
             handle_error(o2pt, RSC_BAD_REQUEST, "Invalid Query String Format");
         }
-        logger("HTTP", LOG_LEVEL_DEBUG, "Parsed Query String: %s", cJSON_PrintUnformatted(qs));
+        char *qs_dbg = cJSON_PrintUnformatted(qs);
+        logger("HTTP", LOG_LEVEL_DEBUG, "Parsed Query String: %s", qs_dbg ? qs_dbg : "(null)");
+        free(qs_dbg);
 
         if (cJSON_GetObjectItem(qs, "drt"))
         {
