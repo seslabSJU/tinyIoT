@@ -3398,72 +3398,54 @@ cJSON* qs_to_json(char* qs)
 	if (!qs)
 		return NULL;
 
-	int prevb = 0;
+	cJSON* json = cJSON_CreateObject();
+	if (!json)
+		return NULL;
+
 	char* qStr = strdup(qs);
-	char* buf = calloc(1, 256);
-	char* temp = calloc(1, 256);
-	char* key = NULL, * value = NULL;
-	char* ptr = NULL;
-	char* tokPtr = NULL;
-
-	size_t qslen = strlen(qs);
-	cJSON* json;
-
-	buf[0] = '{';
-
-	for (int i = 0; i <= qslen; i++)
+	if (!qStr)
 	{
-		if (qStr[i] == '=')
-		{
-			key = qStr + prevb;
-			qStr[i] = '\0';
-			prevb = i + 1;
-		}
-		else if (qStr[i] == '&' || i == qslen)
-		{
-			value = qStr + prevb;
-			qStr[i] = '\0';
-			prevb = i + 1;
-		}
+		cJSON_Delete(json);
+		return NULL;
+	}
 
-		if (key != NULL && value != NULL)
+	char* savePtr = NULL;
+	char* pair = strtok_r(qStr, "&", &savePtr);
+
+	while (pair)
+	{
+		char* eq = strchr(pair, '=');
+
+		// a parameter with no '=' or an empty key carries nothing; skip it
+		if (eq && eq != pair)
 		{
-			logger("UTIL", LOG_LEVEL_DEBUG, "key = %s, value = %s", key, value);
-			if (strstr(value, "+") != NULL)
+			*eq = '\0';
+			char* key = pair;
+			char* value = eq + 1;
+
+			if (strchr(value, '+'))
 			{
-				ptr = strtok_r(value, "+", &tokPtr);
-				sprintf(temp, "\"%s\":[\"", key);
+				// multiple values: "a+b+c" becomes ["a","b","c"]
+				cJSON* arr = cJSON_CreateArray();
+				char* tokPtr = NULL;
+				char* ptr = strtok_r(value, "+", &tokPtr);
 
-				while (ptr != NULL)
+				while (ptr)
 				{
-					strcat(temp, ptr);
-					strcat(temp, "\",\"");
+					cJSON_AddItemToArray(arr, cJSON_CreateString(ptr));
 					ptr = strtok_r(NULL, "+", &tokPtr);
 				}
-				temp[strlen(temp) - 2] = ']';
-				temp[strlen(temp) - 1] = ',';
+				cJSON_AddItemToObject(json, key, arr);
 			}
 			else
 			{
-				sprintf(temp, "\"%s\":\"%s\",", key, value);
+				cJSON_AddStringToObject(json, key, value);
 			}
-
-			strcat(buf, temp);
-			key = NULL;
-			value = NULL;
 		}
+		pair = strtok_r(NULL, "&", &savePtr);
 	}
-	buf[strlen(buf) - 1] = '}';
-	json = cJSON_Parse(buf);
-	if (!json)
-	{
-		logger("UTIL", LOG_LEVEL_DEBUG, "ERROR before %10s\n", cJSON_GetErrorPtr());
-		return NULL;
-	}
-	free(temp);
-	free(buf);
-	free(qStr);
 
+	free(qStr);
 	return json;
 }
 
