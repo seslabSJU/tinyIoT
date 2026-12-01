@@ -684,7 +684,7 @@ int db_store_resource(cJSON *obj, char *uri)
     rc = sqlite3_step(stmt);
     if (rc != SQLITE_DONE)
     {
-        logger("DB", LOG_LEVEL_ERROR, "Failed Insert SQL: %s, msg : %s", sql, err_msg ? err_msg : "NULL");
+        logger("DB", LOG_LEVEL_ERROR, "Failed Insert SQL: %s, rc=%d, msg : %s", sql, rc, sqlite3_errmsg(db));
         free(sql);
         sqlite3_finalize(stmt);
         if (need_tx) sqlite3_exec(db, "ROLLBACK;", NULL, NULL, &err_msg);
@@ -763,7 +763,7 @@ int db_store_resource(cJSON *obj, char *uri)
     rc = sqlite3_step(stmt);
     if (rc != SQLITE_DONE)
     {
-        logger("DB", LOG_LEVEL_ERROR, "Failed Insert SQL: %s, msg : %s", sql, err_msg ? err_msg : "NULL");
+        logger("DB", LOG_LEVEL_ERROR, "Failed Insert SQL: %s, rc=%d, msg : %s", sql, rc, sqlite3_errmsg(db));
         free(sql);
         if (need_tx) sqlite3_exec(db, "ROLLBACK;", NULL, NULL, &err_msg);
         sqlite3_finalize(stmt);
