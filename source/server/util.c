@@ -3756,6 +3756,7 @@ int requestToResource(oneM2MPrimitive* o2pt, RTNode* rtnode)
 			switch (prot)
 			{
 				case PROT_HTTP:
+				case PROT_HTTPS:
 					logger("UTIL", LOG_LEVEL_DEBUG, "requestToResource HTTP [%s]", pjson->valuestring);
 					req = (HTTPRequest*)calloc(1, sizeof(HTTPRequest));
 					res = (HTTPResponse*)calloc(1, sizeof(HTTPResponse));
@@ -3771,7 +3772,10 @@ int requestToResource(oneM2MPrimitive* o2pt, RTNode* rtnode)
 					add_header("X-M2M-RVI", from_rvi(o2pt->rvi), req->headers);
 
 
-					send_http_request(host, port, req, res);
+					if (prot == PROT_HTTPS)
+						send_https_request(host, port, req, res);
+					else
+						send_http_request(host, port, req, res);
 					ptr = search_header(res->headers, "x-m2m-rsc");
 					if (ptr)
 					{
@@ -3903,6 +3907,7 @@ int send_verification_request(char* to, char* noti_uri, cJSON* noti_cjson)
 		switch (prot)
 		{
 		case PROT_HTTP:
+		case PROT_HTTPS:
 			rsc = http_notify(o2pt, host, port, nt);
 			break;
 		case PROT_MQTT:
@@ -4044,6 +4049,7 @@ int notify_to_nu(RTNode* sub_rtnode, cJSON* noti_cjson, int net)
 			switch (prot)
 			{
 			case PROT_HTTP:
+			case PROT_HTTPS:
 				rsc = http_notify(o2pt, host, port, nt);
 				break;
 #ifdef ENABLE_MQTT
@@ -5881,100 +5887,47 @@ void announce_to_annc(oneM2MPrimitive *o2pt, RTNode *target_rtnode, cJSON *prev_
  */
 int parsePoa(char* poa_str, Protocol* prot, char** host, int* port, char** path)
 {
-	char* p = strdup(poa_str);
-	char* ptr = NULL;
-	if (!strncmp(poa_str, "http://", 7))
+	static const struct
 	{
-		*prot = PROT_HTTP;
+		const char* scheme;
+		Protocol prot;
+		int port;
+	} schemes[] = {
+		{"http://", PROT_HTTP, 80},
+		{"https://", PROT_HTTPS, 443},
+		{"mqtt://", PROT_MQTT, 1883},
+		{"coap://", PROT_COAP, 5683},
+		{"coaps://", PROT_COAPS, 5684},
+		{"wss://", PROT_WSS, 0},
+		{"ws://", PROT_WS, 0},
+	};
+	int default_port = 0;
+	char* authority = NULL;
+
+	for (size_t i = 0; i < sizeof(schemes) / sizeof(schemes[0]); i++)
+	{
+		size_t len = strlen(schemes[i].scheme);
+		if (!strncmp(poa_str, schemes[i].scheme, len))
+		{
+			*prot = schemes[i].prot;
+			default_port = schemes[i].port;
+			authority = poa_str + len;
+			break;
+		}
 	}
-	else if (!strncmp(poa_str, "mqtt://", 7))
-	{
-		*prot = PROT_MQTT;
-	}
-	else if (!strncmp(poa_str, "coap://", 7))
-	{
-		*prot = PROT_COAP;
-	}
-	else if (!strncmp(poa_str, "coaps://", 8))
-	{
-		*prot = PROT_COAPS;
-	} else if (!strncmp(poa_str, "wss://", 6))
-	{
-		*prot = PROT_WSS;
-		
-	}else if (!strncmp(poa_str, "ws://", 5)) //Temporary Added WS Code
-	{
-		*prot = PROT_WS;
-	}
-	else
-	{
-		free(p);
+	if (!authority)
 		return -1;
-	}
-	if (*prot == PROT_COAPS)
-	{
-		ptr = strchr(p + 8, ':');
-		if (ptr)
-		{
-			*ptr = '\0';
-			*port = atoi(ptr + 1);
-		}
-		*host = strdup(p + 8);
-		if (ptr)
-			*ptr = ':';
-		ptr = strchr(p + 8, '/');
-	} else if (*prot == PROT_WS)
-	{
-		ptr = strchr(p + 5, ':');
-		if (ptr)
-		{
-			*ptr = '\0';
-			*port = atoi(ptr + 1);
-		}
-		*host = strdup(p + 5);
-		if (ptr)
-			*ptr = ':';
-		ptr = strchr(p + 5, '/');
-	}
-	else
-	{
-		ptr = strchr(p + 7, ':');
-		if (ptr)
-		{
-			*ptr = '\0';
-			*port = atoi(ptr + 1);
-		}
-		*host = strdup(p + 7);
-		if (ptr)
-			*ptr = ':';
-		ptr = strchr(p + 7, '/');
-	}
-	if (ptr)
-	{
-		*path = strdup(ptr);
-		*ptr = '\0';
-	}
-	else
-	{
-		*path = strdup("/");
-	}
-	free(p);
-	if (*prot == PROT_HTTP && port == 0)
-	{
-		*port = 80;
-	}
-	else if (*prot == PROT_MQTT && port == 0)
-	{
-		*port = 1883;
-	}
-	else if (*prot == PROT_COAP && port == 0)
-	{
-		*port = 5683;
-	}
-	else if (*prot == PROT_COAPS && port == 0)
-	{
-		*port = 5684;
-	}
+
+	char* slash = strchr(authority, '/');
+	size_t authority_len = slash ? (size_t)(slash - authority) : strlen(authority);
+	char* colon = memchr(authority, ':', authority_len);
+	size_t host_len = colon ? (size_t)(colon - authority) : authority_len;
+
+	*port = colon ? atoi(colon + 1) : 0;
+	if (*port == 0)
+		*port = default_port;
+	*host = strndup(authority, host_len);
+	*path = strdup(slash ? slash : "/");
 	return 0;
 }
 
@@ -5993,7 +5946,7 @@ ResourceAddressingType checkResourceAddressingType(char* uri)
 		return SP_RELATIVE;
 	}
 	//ws is temporary added
-	else if (strncmp(uri, "http://", 7) == 0 || strncmp(uri, "mqtt://", 7) == 0 || strncmp(uri, "coap://", 7) == 0 || strncmp(uri, "coaps://", 8) == 0|| strncmp(uri, "wss://", 6) == 0|| strncmp(uri, "ws://", 5) == 0)
+	else if (strncmp(uri, "http://", 7) == 0 || strncmp(uri, "https://", 8) == 0 || strncmp(uri, "mqtt://", 7) == 0 || strncmp(uri, "coap://", 7) == 0 || strncmp(uri, "coaps://", 8) == 0|| strncmp(uri, "wss://", 6) == 0|| strncmp(uri, "ws://", 5) == 0)
 	{
 		return PROTOCOL_BINDING;
 	}
