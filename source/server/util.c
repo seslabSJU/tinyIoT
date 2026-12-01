@@ -3568,7 +3568,9 @@ int requestToResource(oneM2MPrimitive* o2pt, RTNode* rtnode)
 	if (!rtnode)
 		return RSC_NOT_FOUND;
 	logger("UTIL", LOG_LEVEL_DEBUG, "requestToResource [%s]", get_uri_rtnode(rtnode));
-	logger("UTIL", LOG_LEVEL_DEBUG, "o2pt->request_pc [%s]", cJSON_PrintUnformatted(o2pt->request_pc));
+	char *pc_dbg = cJSON_PrintUnformatted(o2pt->request_pc);
+	logger("UTIL", LOG_LEVEL_DEBUG, "o2pt->request_pc [%s]", pc_dbg ? pc_dbg : "(null)");
+	free(pc_dbg);
 	// TS-0001 9.6.8: a Resource-ID notification target may be an AE or a CSE;
 	// the Hosting CSE uses the target's poa/rr to deliver the notification
 	if (rtnode->ty == RT_AE || rtnode->ty == RT_CSR)
@@ -4908,8 +4910,12 @@ int handle_annc_update(RTNode* target_rtnode, cJSON* at_obj, cJSON* final_at)
 		}
 	}
 
-	logger("UTIL", LOG_LEVEL_DEBUG, "register_at_list: %s", cJSON_PrintUnformatted(register_at_list));
-	logger("UTIL", LOG_LEVEL_DEBUG, "delete_at_list: %s", cJSON_PrintUnformatted(delete_at_list));
+	char *ral_dbg = cJSON_PrintUnformatted(register_at_list);
+	logger("UTIL", LOG_LEVEL_DEBUG, "register_at_list: %s", ral_dbg ? ral_dbg : "(null)");
+	free(ral_dbg);
+	char *dal_dbg = cJSON_PrintUnformatted(delete_at_list);
+	logger("UTIL", LOG_LEVEL_DEBUG, "delete_at_list: %s", dal_dbg ? dal_dbg : "(null)");
+	free(dal_dbg);
 
 	// deregister removed remote annc; a target whose DELETE fails is kept in `at`
 	if (cJSON_GetArraySize(delete_at_list) > 0)

@@ -1568,7 +1568,9 @@ cJSON *db_get_filter_criteria(oneM2MPrimitive *o2pt)
 #if MONO_THREAD == 0
     pthread_mutex_unlock(&main_lock);
 #endif
-    logger("DB", LOG_LEVEL_DEBUG, "Forbidden URI : %s", cJSON_Print(forbiddenURI));
+    char *fu_dbg = cJSON_Print(forbiddenURI);
+    logger("DB", LOG_LEVEL_DEBUG, "Forbidden URI : %s", fu_dbg ? fu_dbg : "(null)");
+    free(fu_dbg);
     if (cJSON_GetArraySize(forbiddenURI) > 0)
     {
         strcat(sql, "(");

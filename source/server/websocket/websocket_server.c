@@ -759,7 +759,9 @@ void response_create(oneM2MPrimitive *o2pt, cJSON *resource_obj, const char *res
     }
 
     o2pt->response_pc = response;
-    logger("WEBSOCKET", LOG_LEVEL_DEBUG, "create 응답 메세지 : %s", cJSON_PrintUnformatted(o2pt->response_pc));
+    char *cr_dbg = cJSON_PrintUnformatted(o2pt->response_pc);
+    logger("WEBSOCKET", LOG_LEVEL_DEBUG, "create 응답 메세지 : %s", cr_dbg ? cr_dbg : "(null)");
+    free(cr_dbg);
 }
 
 void response_update(oneM2MPrimitive *o2pt, cJSON *resource_obj, const char *resource_key)
@@ -824,7 +826,9 @@ void response_retrieve(oneM2MPrimitive *o2pt, cJSON *resource_obj, const char *r
     }
 
     o2pt->response_pc = response;
-    logger("WEBSOCKET", LOG_LEVEL_DEBUG, "retrieve 응답 메세지 : %s", cJSON_PrintUnformatted(o2pt->response_pc));
+    char *rt_dbg = cJSON_PrintUnformatted(o2pt->response_pc);
+    logger("WEBSOCKET", LOG_LEVEL_DEBUG, "retrieve 응답 메세지 : %s", rt_dbg ? rt_dbg : "(null)");
+    free(rt_dbg);
 }
 
 #pragma region Websocket_NOTIFY
