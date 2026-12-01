@@ -51,7 +51,7 @@ typedef struct _host
 // Server control functions
 void serve_forever(const char* PORT);
 char* search_header(header_t* h, const char* name);
-void set_header(char* key, char* value, char* response_headers);
+void set_header(char* key, char* value, char* response_headers, size_t cap);
 void normalize_payload(char* body);
 Operation http_parse_operation(char* method);
 void http_respond_to_client(oneM2MPrimitive* o2pt, int slotno);

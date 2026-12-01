@@ -450,15 +450,22 @@ void handle_http_request(HTTPRequest *req, int slotno)
     free_o2pt(o2pt);
 }
 
-void set_header(char *key, char *value, char *response_headers)
+void set_header(char *key, char *value, char *response_headers, size_t cap)
 {
-    if (!value)
+    if (!key || !value || !response_headers || cap == 0)
         return;
-    if (!response_headers)
+
+    size_t len = strlen(response_headers);
+    if (len + 1 >= cap)
         return;
-    char header[128];
-    sprintf(header, "%s: %s\r\n", key, value);
-    strcat(response_headers, header);
+
+    // a header that would not fit is dropped whole, never emitted truncated
+    int n = snprintf(response_headers + len, cap - len, "%s: %s\r\n", key, value);
+    if (n < 0 || (size_t)n >= cap - len)
+    {
+        response_headers[len] = '\0';
+        logger("HTTP", LOG_LEVEL_ERROR, "response header '%s' dropped: no room", key);
+    }
 
     return;
 }
@@ -507,30 +514,30 @@ void http_respond_to_client(oneM2MPrimitive *o2pt, int slotno)
             content_location = uri_item->valuestring;
         }
         if (content_location) {
-            set_header("Content-Location", content_location, response_headers);
+            set_header("Content-Location", content_location, response_headers, sizeof(response_headers));
         }
     }
     if (o2pt->response_pc) {
-        set_header("Content-Length", content_length, response_headers);
+        set_header("Content-Length", content_length, response_headers, sizeof(response_headers));
     }
 
-    set_header("X-M2M-RSC", rsc, response_headers);
+    set_header("X-M2M-RSC", rsc, response_headers, sizeof(response_headers));
     if (o2pt->rvi != RVI_NONE)
     {
-        set_header("X-M2M-RVI", from_rvi(o2pt->rvi), response_headers);
+        set_header("X-M2M-RVI", from_rvi(o2pt->rvi), response_headers, sizeof(response_headers));
     }
-    set_header("X-M2M-RI", o2pt->rqi, response_headers);
+    set_header("X-M2M-RI", o2pt->rqi, response_headers, sizeof(response_headers));
 
     if (o2pt->cnst > 0)
     {
         sprintf(cnst, "%d", o2pt->cnst);
-        set_header("X-M2M-CTS", cnst, response_headers);
+        set_header("X-M2M-CTS", cnst, response_headers, sizeof(response_headers));
     }
 
     if (o2pt->cnot > 0)
     {
         sprintf(ot, "%d", o2pt->cnot);
-        set_header("X-M2M-CTO", ot, response_headers);
+        set_header("X-M2M-CTO", ot, response_headers, sizeof(response_headers));
     }
 
     // sprintf(buf, "%s %d %s\r\n%s%s\r\n", HTTP_PROTOCOL_VERSION, status_code, status_msg, DEFAULT_RESPONSE_HEADERS, response_headers);
@@ -878,18 +885,18 @@ int send_http_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
     char buffer[BUF_SIZE] = {0};
 
     sprintf(buffer, "%s:%d", host, port);
-    set_header("Host", buffer, header);
+    set_header("Host", buffer, header, sizeof(header));
     header_t *h = req->headers;
     while (h)
     {
-        set_header(h->name, h->value, header);
+        set_header(h->name, h->value, header, sizeof(header));
         h = h->next;
     }
     char contentSize[32] = {0};
     if (req->payload_size > 0)
     {
         sprintf(contentSize, "%d", req->payload_size);
-        set_header("Content-Length", contentSize, header);
+        set_header("Content-Length", contentSize, header, sizeof(header));
     }
     if (req->qs == NULL)
         req->qs = bs;
