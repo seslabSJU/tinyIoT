@@ -64,7 +64,7 @@ char* op_to_method(Operation op);
 int send_http_request(char* host, int port, HTTPRequest* req, HTTPResponse* res);
 void add_header(char* key, char* value, header_t* header);
 
-void parse_http_request(HTTPRequest* req, char* packet);
+bool parse_http_request(HTTPRequest* req, char* packet, size_t len);
 
 void free_HTTPRequest(HTTPRequest* req);
 void free_HTTPResponse(HTTPResponse* res);

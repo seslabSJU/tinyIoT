@@ -149,7 +149,8 @@ char *search_header(header_t *h, const char *name)
     while (ptr)
     {
         // logger("HTTP", LOG_LEVEL_DEBUG, "hit: %s", ptr->name);
-        if (strcasecmp(ptr->name, name) == 0)
+        // an unfilled list head is left behind when no header parsed
+        if (ptr->name && strcasecmp(ptr->name, name) == 0)
             return ptr->value;
         ptr = ptr->next;
     }
@@ -196,7 +197,8 @@ void respond(int slot)
     int rcvd;
     char buffer[BUF_SIZE] = {0};
     buf[slot] = malloc(BUF_SIZE * sizeof(char));
-    rcvd = recv(clients[slot], buf[slot], BUF_SIZE, 0);
+    // leave room for the terminator written below
+    rcvd = recv(clients[slot], buf[slot], BUF_SIZE - 1, 0);
 
     if (rcvd < 0)
     { // receive error
@@ -208,17 +210,19 @@ void respond(int slot)
         logger("HTTP", LOG_LEVEL_ERROR, "Client disconnected unexpectedly");
         return;
     }
-    if (rcvd > BUF_SIZE)
-    {
-        logger("HTTP", LOG_LEVEL_ERROR, "request too large");
-        return;
-    }
     // message received
     buf[slot][rcvd] = '\0';
     logger("HTTP", LOG_LEVEL_DEBUG, "\n\n%s\n", buf[slot]);
     memcpy(buffer, buf[slot], rcvd);
+    buffer[rcvd] = '\0';
 
-    parse_http_request(req, buffer);
+    if (!parse_http_request(req, buffer, (size_t)rcvd))
+    {
+        free(buf[slot]);
+        buf[slot] = NULL;
+        free_HTTPRequest(req);
+        return;
+    }
     if (req->payload_size > 0 && ((req->payload == NULL) || strlen(req->payload) == 0))
     { // if there is payload but it is not in the buffer
         if (req->payload != NULL)
@@ -239,7 +243,10 @@ void respond(int slot)
 
 Operation http_parse_operation(char *method)
 {
-    Operation op;
+    Operation op = OP_NONE;
+
+    if (!method)
+        return op;
 
     if (strcmp(method, "POST") == 0)
         op = OP_CREATE;
@@ -313,7 +320,7 @@ void handle_http_request(HTTPRequest *req, int slotno)
 
     if (req->uri)
     {
-        if (req->uri[1] == '~')
+        if (req->uri[1] == '~' && req->uri[2] == '/')
         { // SP relative
             o2pt->to = (char *)calloc(sizeof(char), (strlen(req->uri + 1) + 2));
             o2pt->to[0] = '/';
@@ -730,19 +737,76 @@ void http_forwarding(oneM2MPrimitive *o2pt, char *host, int port)
     return;
 }
 
-void parse_http_request(HTTPRequest *req, char *packet)
+/**
+ * @brief Parse an HTTP header block from the current strtok_r position.
+ *
+ * Every token is checked for NULL and no byte past @p packet_end is read, so a
+ * truncated or malformed message block cannot walk off the buffer.
+ *
+ * @return pointer into the packet where the payload begins, or NULL if none.
+ */
+static char *parse_header_block(header_t *h, char **savePtr, char *packet_end)
+{
+    while (h)
+    {
+        char *key = strtok_r(NULL, "\r\n: \t", savePtr);
+        if (!key)
+            break;
+
+        char *val = strtok_r(NULL, "\r\n", savePtr);
+        if (!val)
+            break;
+
+        while (*val == ' ')
+            val++;
+
+        h->name = strdup(key);
+        h->value = strdup(val);
+        headerToLowercase(h->name);
+
+        // the blank line closing the header block sits just past this value
+        char *t = val + strlen(val);
+        if (t + 3 >= packet_end)
+            break;
+        if (t[2] == '\r' && t[3] == '\n')
+            break;
+
+        h->next = (header_t *)calloc(1, sizeof(header_t));
+        h = h->next;
+    }
+
+    char *t = strtok_r(NULL, "\n", savePtr);
+    if (!t)
+        return NULL;
+    if (t[0] == '\r')
+    {
+        if (t + 2 >= packet_end)
+            return NULL;
+        t += 2;
+    }
+    return t;
+}
+
+bool parse_http_request(HTTPRequest *req, char *packet, size_t len)
 {
     char *savePtr = NULL;
     char *ptr = NULL;
+    char *packet_end = packet + len;
 
-    req->method = op_to_method(http_parse_operation(strtok_r(packet, " \t\r\n", &savePtr)));
-    req->uri = strdup(strtok_r(NULL, " \t", &savePtr));
-    req->prot = strdup(strtok_r(NULL, " \t\r\n", &savePtr));
-    if (!req->uri)
+    char *method = strtok_r(packet, " \t\r\n", &savePtr);
+    char *uri = strtok_r(NULL, " \t", &savePtr);
+    char *prot = strtok_r(NULL, " \t\r\n", &savePtr);
+
+    if (!method || !uri)
     {
-        logger("HTTP", LOG_LEVEL_ERROR, "URI is NULL");
-        return;
+        logger("HTTP", LOG_LEVEL_ERROR, "malformed request line");
+        return false;
     }
+
+    req->method = op_to_method(http_parse_operation(method));
+    req->uri = strdup(uri);
+    req->prot = prot ? strdup(prot) : strdup(HTTP_PROTOCOL_VERSION);
+
     uri_unescape(req->uri);
 
     logger("HTTP", LOG_LEVEL_DEBUG, "\x1b[36m[%s] %s\x1b[0m", req->method, req->uri);
@@ -757,82 +821,42 @@ void parse_http_request(HTTPRequest *req, char *packet)
     }
 
     req->headers = (header_t *)calloc(1, sizeof(header_t));
-    header_t *h = req->headers;
-    char *t, *t2;
-    while (true)
-    {
-        char *key, *val;
-        key = strtok_r(NULL, "\r\n: \t", &savePtr);
-        if (!key)
-            break;
-        val = strtok_r(NULL, "\r\n", &savePtr);
-        while (*val && *val == ' ')
-            val++;
 
-        h->name = strdup(key);
-        h->value = strdup(val);
-
-        headerToLowercase(h->name);
-
-        t = val + 1 + strlen(val);
-        if (t[1] == '\r' && t[2] == '\n')
-            break;
-        h->next = (header_t *)calloc(1, sizeof(header_t));
-        h = h->next;
-    }
-    // t = strtok(NULL, "\r\n");
-    t = strtok_r(NULL, "\n", &savePtr);
-    if (t && t[0] == '\r')
-        t += 2;                                         // now the *t shall be the beginning of user payload
-    t2 = search_header(req->headers, "content-length"); // and the related header if there is
+    char *t = parse_header_block(req->headers, &savePtr, packet_end);
+    char *t2 = search_header(req->headers, "content-length");
     if (t)
         req->payload = strdup(t);
     req->payload_size = t2 ? atol(t2) : 0;
+
+    return true;
 }
 
-void parse_http_response(HTTPResponse *res, char *packet)
+bool parse_http_response(HTTPResponse *res, char *packet, size_t len)
 {
-    char *ptr = NULL;
     char *savePtr = NULL;
-    res->protocol = strdup(strtok_r(packet, " ", &savePtr));
-    res->status_code = atoi(strtok_r(NULL, "\r\n", &savePtr));
-    //res->status_msg = strdup(strtok_r(NULL, "\r\n", &savePtr));
-    //logger("HTTP", LOG_LEVEL_DEBUG, "response status message %s", res->status_msg);
+    char *packet_end = packet + len;
 
-    res->headers = (header_t *)calloc(sizeof(header_t), 1);
-    header_t *h = res->headers;
-    char *t, *t2;
-    while (true)
+    char *protocol = strtok_r(packet, " ", &savePtr);
+    char *status = strtok_r(NULL, "\r\n", &savePtr);
+
+    if (!protocol || !status)
     {
-        char *key, *val;
-        key = strtok_r(NULL, "\r\n: \t", &savePtr);
-        if (!key)
-            break;
-        val = strtok_r(NULL, "\r\n", &savePtr);
-        while (*val && *val == ' ')
-            val++;
-
-        h->name = strdup(key);
-        h->value = strdup(val);
-
-        headerToLowercase(h->name);
-        //logger("HTTP", LOG_LEVEL_ERROR, "h->name value: %s", h->name);
-        //logger("HTTP", LOG_LEVEL_ERROR, "h->value: %s", h->value);
-
-        t = val + 1 + strlen(val);
-        if (t[1] == '\r' && t[2] == '\n')
-            break;
-        h->next = (header_t *)calloc(sizeof(header_t), 1);
-        h = h->next;
+        logger("HTTP", LOG_LEVEL_ERROR, "malformed response status line");
+        return false;
     }
-    // t = strtok(NULL, "\r\n");
-    t = strtok_r(NULL, "\n", &savePtr);
-    if (t && t[0] == '\r')
-        t += 2;                                         // now the *t shall be the beginning of user payload
-    t2 = search_header(res->headers, "content-length"); // and the related header if there is
+
+    res->protocol = strdup(protocol);
+    res->status_code = atoi(status);
+
+    res->headers = (header_t *)calloc(1, sizeof(header_t));
+
+    char *t = parse_header_block(res->headers, &savePtr, packet_end);
+    char *t2 = search_header(res->headers, "content-length");
     if (t)
         res->payload = strdup(t);
     res->payload_size = t2 ? atol(t2) : 0;
+
+    return true;
 }
 
 int send_http_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
@@ -918,7 +942,7 @@ int send_http_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
     }
 
     memset(buffer, 0, BUF_SIZE);
-    rcvd = recv(sock, buffer, BUF_SIZE, 0);
+    rcvd = recv(sock, buffer, BUF_SIZE - 1, 0);
 
     if (rcvd < 0)
     { // receive error
@@ -933,7 +957,13 @@ int send_http_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
     else
     { // message received
         // logger("HTTP", LOG_LEVEL_DEBUG, "\n\n%s\n", buffer);
-        parse_http_response(res, buffer);
+        buffer[rcvd] = '\0';
+        if (!parse_http_response(res, buffer, (size_t)rcvd))
+        {
+            res->status_code = 500;
+            close(sock);
+            return 500;
+        }
         if (res->payload_size > 0 && ((res->payload == NULL) || strlen(res->payload) == 0))
         { // if there is payload but it is not in the buffer
             res->payload = (char *)calloc(MAX_PAYLOAD_SIZE, sizeof(char));
