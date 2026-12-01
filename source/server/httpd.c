@@ -1014,36 +1014,62 @@ int send_http_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
     }
 
     memset(buffer, 0, BUF_SIZE);
-    rcvd = recv(sock, buffer, BUF_SIZE - 1, 0);
 
-    if (rcvd < 0)
-    { // receive error
-        // logger("HTTP", LOG_LEVEL_ERROR, "recv() error");
-        res->status_code = 500;
+    long deadline = now_ms() + SOCKET_TIMEOUT * 1000L;
+    size_t total = 0;
+    char *hdr_end = NULL;
+
+    // the response may span several segments, same as a request
+    while (total < BUF_SIZE - 1 && now_ms() < deadline)
+    {
+        ssize_t n = recv(sock, buffer + total, BUF_SIZE - 1 - total, 0);
+        if (n <= 0)
+            break;
+        total += (size_t)n;
+        buffer[total] = '\0';
+        if ((hdr_end = strstr(buffer, "\r\n\r\n")))
+            break;
     }
-    else if (rcvd == 0)
-    { // receive socket closed
-        logger("HTTP", LOG_LEVEL_ERROR, "Client disconnected unexpectedly");
+
+    if (total == 0)
+    { // nothing arrived, or the peer closed on us
+        logger("HTTP", LOG_LEVEL_ERROR, "no response from %s:%d", host, port);
         res->status_code = 500;
+        close(sock);
+        return 500;
     }
-    else
-    { // message received
-        // logger("HTTP", LOG_LEVEL_DEBUG, "\n\n%s\n", buffer);
-        buffer[rcvd] = '\0';
-        if (!parse_http_response(res, buffer, (size_t)rcvd))
+
+    buffer[total] = '\0';
+    if (!parse_http_response(res, buffer, total))
+    {
+        res->status_code = 500;
+        close(sock);
+        return 500;
+    }
+
+    if (res->payload_size > 0 && res->payload_size <= MAX_PAYLOAD_SIZE && hdr_end)
+    {
+        size_t want = (size_t)res->payload_size;
+        size_t have = total - (size_t)(hdr_end + 4 - buffer);
+        if (have > want)
+            have = want;
+
+        char *body = calloc(want + 1, sizeof(char));
+        if (body)
         {
-            res->status_code = 500;
-            close(sock);
-            return 500;
+            memcpy(body, hdr_end + 4, have);
+            have = recv_until(sock, body, have, want, deadline);
+            body[have] = '\0';
+            if (have < want)
+                logger("HTTP", LOG_LEVEL_ERROR, "response payload truncated: %zu of %zu bytes", have, want);
+            free(res->payload);
+            res->payload = body;
         }
-        if (res->payload_size > 0 && ((res->payload == NULL) || strlen(res->payload) == 0))
-        { // if there is payload but it is not in the buffer
-            res->payload = (char *)calloc(MAX_PAYLOAD_SIZE, sizeof(char));
-            recv(sock, res->payload, MAX_PAYLOAD_SIZE, 0); // receive payload
-        }
-        if (res->payload)
-            normalize_payload(res->payload);
     }
+
+    if (res->payload)
+        normalize_payload(res->payload);
+
     close(sock);
     return res->status_code ? res->status_code : 0;
 }
