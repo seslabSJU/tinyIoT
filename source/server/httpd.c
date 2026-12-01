@@ -149,7 +149,8 @@ char *search_header(header_t *h, const char *name)
     while (ptr)
     {
         // logger("HTTP", LOG_LEVEL_DEBUG, "hit: %s", ptr->name);
-        if (strcasecmp(ptr->name, name) == 0)
+        // an unfilled list head is left behind when no header parsed
+        if (ptr->name && strcasecmp(ptr->name, name) == 0)
             return ptr->value;
         ptr = ptr->next;
     }
@@ -189,42 +190,113 @@ static void uri_unescape(char *uri)
     *dst = '\0';
 }
 
+/**
+ * @brief Monotonic milliseconds, for bounding how long one message may take.
+ */
+static long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+}
+
+/**
+ * @brief Receive until @p want bytes are in @p dst, the peer stops, or time runs out.
+ *
+ * A single recv() returns whatever one TCP segment carried, so a request split
+ * across segments has to be reassembled here. @p deadline bounds the whole
+ * message so a peer dribbling bytes cannot hold the thread indefinitely.
+ *
+ * @return bytes in @p dst.
+ */
+static size_t recv_until(int fd, char *dst, size_t have, size_t want, long deadline)
+{
+    while (have < want && now_ms() < deadline)
+    {
+        ssize_t n = recv(fd, dst + have, want - have, 0);
+        if (n <= 0)
+            break;
+        have += (size_t)n;
+    }
+    return have;
+}
+
 // client connection
 void respond(int slot)
 {
     HTTPRequest *req = calloc(1, sizeof(HTTPRequest));
-    int rcvd;
     char buffer[BUF_SIZE] = {0};
     buf[slot] = malloc(BUF_SIZE * sizeof(char));
-    rcvd = recv(clients[slot], buf[slot], BUF_SIZE, 0);
 
-    if (rcvd < 0)
-    { // receive error
-        logger("HTTP", LOG_LEVEL_ERROR, "recv() error");
-        return;
-    }
-    else if (rcvd == 0)
-    { // receive socket closed
-        logger("HTTP", LOG_LEVEL_ERROR, "Client disconnected unexpectedly");
-        return;
-    }
-    if (rcvd > BUF_SIZE)
+    if (!req || !buf[slot])
     {
-        logger("HTTP", LOG_LEVEL_ERROR, "request too large");
+        logger("HTTP", LOG_LEVEL_ERROR, "out of memory");
+        free(req);
+        free(buf[slot]);
+        buf[slot] = NULL;
         return;
     }
-    // message received
-    buf[slot][rcvd] = '\0';
-    logger("HTTP", LOG_LEVEL_DEBUG, "\n\n%s\n", buf[slot]);
-    memcpy(buffer, buf[slot], rcvd);
 
-    parse_http_request(req, buffer);
-    if (req->payload_size > 0 && ((req->payload == NULL) || strlen(req->payload) == 0))
-    { // if there is payload but it is not in the buffer
-        if (req->payload != NULL)
-            free(req->payload);
-        req->payload = (char *)calloc(MAX_PAYLOAD_SIZE, sizeof(char));
-        recv(clients[slot], req->payload, MAX_PAYLOAD_SIZE, 0); // receive payload
+    long deadline = now_ms() + SOCKET_TIMEOUT * 1000L;
+    size_t total = 0;
+    char *hdr_end = NULL;
+
+    // read until the header block is complete; it may span several segments
+    while (total < BUF_SIZE - 1 && now_ms() < deadline)
+    {
+        ssize_t n = recv(clients[slot], buf[slot] + total, BUF_SIZE - 1 - total, 0);
+        if (n <= 0)
+            break;
+        total += (size_t)n;
+        buf[slot][total] = '\0';
+        if ((hdr_end = strstr(buf[slot], "\r\n\r\n")))
+            break;
+    }
+
+    if (total == 0)
+    {
+        logger("HTTP", LOG_LEVEL_ERROR, "Client disconnected unexpectedly");
+        goto cleanup;
+    }
+
+    buf[slot][total] = '\0';
+    logger("HTTP", LOG_LEVEL_DEBUG, "\n\n%s\n", buf[slot]);
+    memcpy(buffer, buf[slot], total);
+    buffer[total] = '\0';
+
+    // parse_http_request tokenises its argument, so hand it the copy
+    if (!parse_http_request(req, buffer, total))
+        goto cleanup;
+
+    if (req->payload_size > MAX_PAYLOAD_SIZE)
+    {
+        logger("HTTP", LOG_LEVEL_ERROR, "Content-Length %d exceeds limit", req->payload_size);
+        goto cleanup;
+    }
+
+    if (req->payload_size > 0 && hdr_end)
+    {
+        // the body may be partly here already and partly still on the wire
+        size_t want = (size_t)req->payload_size;
+        size_t have = total - (size_t)(hdr_end + 4 - buf[slot]);
+        if (have > want)
+            have = want;
+
+        char *body = calloc(want + 1, sizeof(char));
+        if (!body)
+        {
+            logger("HTTP", LOG_LEVEL_ERROR, "out of memory");
+            goto cleanup;
+        }
+        memcpy(body, hdr_end + 4, have);
+        have = recv_until(clients[slot], body, have, want, deadline);
+        body[have] = '\0';
+
+        if (have < want)
+            logger("HTTP", LOG_LEVEL_ERROR, "payload truncated: %zu of %zu bytes", have, want);
+
+        free(req->payload);
+        req->payload = body;
     }
 
     if (req->payload)
@@ -232,6 +304,8 @@ void respond(int slot)
 
     // call router
     handle_http_request(req, slot);
+
+cleanup:
     free(buf[slot]);
     buf[slot] = NULL;
     free_HTTPRequest(req);
@@ -239,7 +313,10 @@ void respond(int slot)
 
 Operation http_parse_operation(char *method)
 {
-    Operation op;
+    Operation op = OP_NONE;
+
+    if (!method)
+        return op;
 
     if (strcmp(method, "POST") == 0)
         op = OP_CREATE;
@@ -313,7 +390,7 @@ void handle_http_request(HTTPRequest *req, int slotno)
 
     if (req->uri)
     {
-        if (req->uri[1] == '~')
+        if (req->uri[1] == '~' && req->uri[2] == '/')
         { // SP relative
             o2pt->to = (char *)calloc(sizeof(char), (strlen(req->uri + 1) + 2));
             o2pt->to[0] = '/';
@@ -400,7 +477,9 @@ void handle_http_request(HTTPRequest *req, int slotno)
         if (!parse_qs(qs)) {
             handle_error(o2pt, RSC_BAD_REQUEST, "Invalid Query String Format");
         }
-        logger("HTTP", LOG_LEVEL_DEBUG, "Parsed Query String: %s", cJSON_PrintUnformatted(qs));
+        char *qs_dbg = cJSON_PrintUnformatted(qs);
+        logger("HTTP", LOG_LEVEL_DEBUG, "Parsed Query String: %s", qs_dbg ? qs_dbg : "(null)");
+        free(qs_dbg);
 
         if (cJSON_GetObjectItem(qs, "drt"))
         {
@@ -450,24 +529,36 @@ void handle_http_request(HTTPRequest *req, int slotno)
     free_o2pt(o2pt);
 }
 
-void set_header(char *key, char *value, char *response_headers)
+void set_header(char *key, char *value, char *response_headers, size_t cap)
 {
-    if (!value)
+    if (!key || !value || !response_headers || cap == 0)
         return;
-    if (!response_headers)
+
+    size_t len = strlen(response_headers);
+    if (len + 1 >= cap)
         return;
-    char header[128];
-    sprintf(header, "%s: %s\r\n", key, value);
-    strcat(response_headers, header);
+
+    // a header that would not fit is dropped whole, never emitted truncated
+    int n = snprintf(response_headers + len, cap - len, "%s: %s\r\n", key, value);
+    if (n < 0 || (size_t)n >= cap - len)
+    {
+        response_headers[len] = '\0';
+        logger("HTTP", LOG_LEVEL_ERROR, "response header '%s' dropped: no room", key);
+    }
 
     return;
 }
 
 void normalize_payload(char *body)
 {
-    int index = 0;
+    if (!body)
+        return;
 
-    for (int i = 0; i < strlen(body); i++)
+    // strlen() in the loop condition made this quadratic: 55ms for a 64KB body
+    size_t len = strlen(body);
+    size_t index = 0;
+
+    for (size_t i = 0; i < len; i++)
     {
         if (is_json_valid_char(body[i]))
         {
@@ -507,30 +598,30 @@ void http_respond_to_client(oneM2MPrimitive *o2pt, int slotno)
             content_location = uri_item->valuestring;
         }
         if (content_location) {
-            set_header("Content-Location", content_location, response_headers);
+            set_header("Content-Location", content_location, response_headers, sizeof(response_headers));
         }
     }
     if (o2pt->response_pc) {
-        set_header("Content-Length", content_length, response_headers);
+        set_header("Content-Length", content_length, response_headers, sizeof(response_headers));
     }
 
-    set_header("X-M2M-RSC", rsc, response_headers);
+    set_header("X-M2M-RSC", rsc, response_headers, sizeof(response_headers));
     if (o2pt->rvi != RVI_NONE)
     {
-        set_header("X-M2M-RVI", from_rvi(o2pt->rvi), response_headers);
+        set_header("X-M2M-RVI", from_rvi(o2pt->rvi), response_headers, sizeof(response_headers));
     }
-    set_header("X-M2M-RI", o2pt->rqi, response_headers);
+    set_header("X-M2M-RI", o2pt->rqi, response_headers, sizeof(response_headers));
 
     if (o2pt->cnst > 0)
     {
         sprintf(cnst, "%d", o2pt->cnst);
-        set_header("X-M2M-CTS", cnst, response_headers);
+        set_header("X-M2M-CTS", cnst, response_headers, sizeof(response_headers));
     }
 
     if (o2pt->cnot > 0)
     {
         sprintf(ot, "%d", o2pt->cnot);
-        set_header("X-M2M-CTO", ot, response_headers);
+        set_header("X-M2M-CTO", ot, response_headers, sizeof(response_headers));
     }
 
     // sprintf(buf, "%s %d %s\r\n%s%s\r\n", HTTP_PROTOCOL_VERSION, status_code, status_msg, DEFAULT_RESPONSE_HEADERS, response_headers);
@@ -723,19 +814,76 @@ void http_forwarding(oneM2MPrimitive *o2pt, char *host, int port)
     return;
 }
 
-void parse_http_request(HTTPRequest *req, char *packet)
+/**
+ * @brief Parse an HTTP header block from the current strtok_r position.
+ *
+ * Every token is checked for NULL and no byte past @p packet_end is read, so a
+ * truncated or malformed message block cannot walk off the buffer.
+ *
+ * @return pointer into the packet where the payload begins, or NULL if none.
+ */
+static char *parse_header_block(header_t *h, char **savePtr, char *packet_end)
+{
+    while (h)
+    {
+        char *key = strtok_r(NULL, "\r\n: \t", savePtr);
+        if (!key)
+            break;
+
+        char *val = strtok_r(NULL, "\r\n", savePtr);
+        if (!val)
+            break;
+
+        while (*val == ' ')
+            val++;
+
+        h->name = strdup(key);
+        h->value = strdup(val);
+        headerToLowercase(h->name);
+
+        // the blank line closing the header block sits just past this value
+        char *t = val + strlen(val);
+        if (t + 3 >= packet_end)
+            break;
+        if (t[2] == '\r' && t[3] == '\n')
+            break;
+
+        h->next = (header_t *)calloc(1, sizeof(header_t));
+        h = h->next;
+    }
+
+    char *t = strtok_r(NULL, "\n", savePtr);
+    if (!t)
+        return NULL;
+    if (t[0] == '\r')
+    {
+        if (t + 2 >= packet_end)
+            return NULL;
+        t += 2;
+    }
+    return t;
+}
+
+bool parse_http_request(HTTPRequest *req, char *packet, size_t len)
 {
     char *savePtr = NULL;
     char *ptr = NULL;
+    char *packet_end = packet + len;
 
-    req->method = op_to_method(http_parse_operation(strtok_r(packet, " \t\r\n", &savePtr)));
-    req->uri = strdup(strtok_r(NULL, " \t", &savePtr));
-    req->prot = strdup(strtok_r(NULL, " \t\r\n", &savePtr));
-    if (!req->uri)
+    char *method = strtok_r(packet, " \t\r\n", &savePtr);
+    char *uri = strtok_r(NULL, " \t", &savePtr);
+    char *prot = strtok_r(NULL, " \t\r\n", &savePtr);
+
+    if (!method || !uri)
     {
-        logger("HTTP", LOG_LEVEL_ERROR, "URI is NULL");
-        return;
+        logger("HTTP", LOG_LEVEL_ERROR, "malformed request line");
+        return false;
     }
+
+    req->method = op_to_method(http_parse_operation(method));
+    req->uri = strdup(uri);
+    req->prot = prot ? strdup(prot) : strdup(HTTP_PROTOCOL_VERSION);
+
     uri_unescape(req->uri);
 
     logger("HTTP", LOG_LEVEL_DEBUG, "\x1b[36m[%s] %s\x1b[0m", req->method, req->uri);
@@ -750,82 +898,42 @@ void parse_http_request(HTTPRequest *req, char *packet)
     }
 
     req->headers = (header_t *)calloc(1, sizeof(header_t));
-    header_t *h = req->headers;
-    char *t, *t2;
-    while (true)
-    {
-        char *key, *val;
-        key = strtok_r(NULL, "\r\n: \t", &savePtr);
-        if (!key)
-            break;
-        val = strtok_r(NULL, "\r\n", &savePtr);
-        while (*val && *val == ' ')
-            val++;
 
-        h->name = strdup(key);
-        h->value = strdup(val);
-
-        headerToLowercase(h->name);
-
-        t = val + 1 + strlen(val);
-        if (t[1] == '\r' && t[2] == '\n')
-            break;
-        h->next = (header_t *)calloc(1, sizeof(header_t));
-        h = h->next;
-    }
-    // t = strtok(NULL, "\r\n");
-    t = strtok_r(NULL, "\n", &savePtr);
-    if (t && t[0] == '\r')
-        t += 2;                                         // now the *t shall be the beginning of user payload
-    t2 = search_header(req->headers, "content-length"); // and the related header if there is
+    char *t = parse_header_block(req->headers, &savePtr, packet_end);
+    char *t2 = search_header(req->headers, "content-length");
     if (t)
         req->payload = strdup(t);
     req->payload_size = t2 ? atol(t2) : 0;
+
+    return true;
 }
 
-void parse_http_response(HTTPResponse *res, char *packet)
+bool parse_http_response(HTTPResponse *res, char *packet, size_t len)
 {
-    char *ptr = NULL;
     char *savePtr = NULL;
-    res->protocol = strdup(strtok_r(packet, " ", &savePtr));
-    res->status_code = atoi(strtok_r(NULL, "\r\n", &savePtr));
-    //res->status_msg = strdup(strtok_r(NULL, "\r\n", &savePtr));
-    //logger("HTTP", LOG_LEVEL_DEBUG, "response status message %s", res->status_msg);
+    char *packet_end = packet + len;
 
-    res->headers = (header_t *)calloc(sizeof(header_t), 1);
-    header_t *h = res->headers;
-    char *t, *t2;
-    while (true)
+    char *protocol = strtok_r(packet, " ", &savePtr);
+    char *status = strtok_r(NULL, "\r\n", &savePtr);
+
+    if (!protocol || !status)
     {
-        char *key, *val;
-        key = strtok_r(NULL, "\r\n: \t", &savePtr);
-        if (!key)
-            break;
-        val = strtok_r(NULL, "\r\n", &savePtr);
-        while (*val && *val == ' ')
-            val++;
-
-        h->name = strdup(key);
-        h->value = strdup(val);
-
-        headerToLowercase(h->name);
-        //logger("HTTP", LOG_LEVEL_ERROR, "h->name value: %s", h->name);
-        //logger("HTTP", LOG_LEVEL_ERROR, "h->value: %s", h->value);
-
-        t = val + 1 + strlen(val);
-        if (t[1] == '\r' && t[2] == '\n')
-            break;
-        h->next = (header_t *)calloc(sizeof(header_t), 1);
-        h = h->next;
+        logger("HTTP", LOG_LEVEL_ERROR, "malformed response status line");
+        return false;
     }
-    // t = strtok(NULL, "\r\n");
-    t = strtok_r(NULL, "\n", &savePtr);
-    if (t && t[0] == '\r')
-        t += 2;                                         // now the *t shall be the beginning of user payload
-    t2 = search_header(res->headers, "content-length"); // and the related header if there is
+
+    res->protocol = strdup(protocol);
+    res->status_code = atoi(status);
+
+    res->headers = (header_t *)calloc(1, sizeof(header_t));
+
+    char *t = parse_header_block(res->headers, &savePtr, packet_end);
+    char *t2 = search_header(res->headers, "content-length");
     if (t)
         res->payload = strdup(t);
     res->payload_size = t2 ? atol(t2) : 0;
+
+    return true;
 }
 
 int send_http_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
@@ -878,18 +986,18 @@ int send_http_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
     char buffer[BUF_SIZE] = {0};
 
     sprintf(buffer, "%s:%d", host, port);
-    set_header("Host", buffer, header);
+    set_header("Host", buffer, header, sizeof(header));
     header_t *h = req->headers;
     while (h)
     {
-        set_header(h->name, h->value, header);
+        set_header(h->name, h->value, header, sizeof(header));
         h = h->next;
     }
     char contentSize[32] = {0};
     if (req->payload_size > 0)
     {
         sprintf(contentSize, "%d", req->payload_size);
-        set_header("Content-Length", contentSize, header);
+        set_header("Content-Length", contentSize, header, sizeof(header));
     }
     if (req->qs == NULL)
         req->qs = bs;
@@ -911,30 +1019,62 @@ int send_http_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
     }
 
     memset(buffer, 0, BUF_SIZE);
-    rcvd = recv(sock, buffer, BUF_SIZE, 0);
 
-    if (rcvd < 0)
-    { // receive error
-        // logger("HTTP", LOG_LEVEL_ERROR, "recv() error");
-        res->status_code = 500;
+    long deadline = now_ms() + SOCKET_TIMEOUT * 1000L;
+    size_t total = 0;
+    char *hdr_end = NULL;
+
+    // the response may span several segments, same as a request
+    while (total < BUF_SIZE - 1 && now_ms() < deadline)
+    {
+        ssize_t n = recv(sock, buffer + total, BUF_SIZE - 1 - total, 0);
+        if (n <= 0)
+            break;
+        total += (size_t)n;
+        buffer[total] = '\0';
+        if ((hdr_end = strstr(buffer, "\r\n\r\n")))
+            break;
     }
-    else if (rcvd == 0)
-    { // receive socket closed
-        logger("HTTP", LOG_LEVEL_ERROR, "Client disconnected unexpectedly");
+
+    if (total == 0)
+    { // nothing arrived, or the peer closed on us
+        logger("HTTP", LOG_LEVEL_ERROR, "no response from %s:%d", host, port);
         res->status_code = 500;
+        close(sock);
+        return 500;
     }
-    else
-    { // message received
-        // logger("HTTP", LOG_LEVEL_DEBUG, "\n\n%s\n", buffer);
-        parse_http_response(res, buffer);
-        if (res->payload_size > 0 && ((res->payload == NULL) || strlen(res->payload) == 0))
-        { // if there is payload but it is not in the buffer
-            res->payload = (char *)calloc(MAX_PAYLOAD_SIZE, sizeof(char));
-            recv(sock, res->payload, MAX_PAYLOAD_SIZE, 0); // receive payload
+
+    buffer[total] = '\0';
+    if (!parse_http_response(res, buffer, total))
+    {
+        res->status_code = 500;
+        close(sock);
+        return 500;
+    }
+
+    if (res->payload_size > 0 && res->payload_size <= MAX_PAYLOAD_SIZE && hdr_end)
+    {
+        size_t want = (size_t)res->payload_size;
+        size_t have = total - (size_t)(hdr_end + 4 - buffer);
+        if (have > want)
+            have = want;
+
+        char *body = calloc(want + 1, sizeof(char));
+        if (body)
+        {
+            memcpy(body, hdr_end + 4, have);
+            have = recv_until(sock, body, have, want, deadline);
+            body[have] = '\0';
+            if (have < want)
+                logger("HTTP", LOG_LEVEL_ERROR, "response payload truncated: %zu of %zu bytes", have, want);
+            free(res->payload);
+            res->payload = body;
         }
-        if (res->payload)
-            normalize_payload(res->payload);
     }
+
+    if (res->payload)
+        normalize_payload(res->payload);
+
     close(sock);
     return res->status_code ? res->status_code : 0;
 }

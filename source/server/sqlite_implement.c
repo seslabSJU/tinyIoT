@@ -441,16 +441,13 @@ cJSON *db_get_resource_by_uri(char *uri, ResourceType ty)
     resource = cJSON_CreateObject();
     int cols = sqlite3_column_count(stmt);
     const char *colname = NULL;
-    int bytes = 0;
     int coltype = 0;
-    char buf[256] = {0};
     cJSON *arr = NULL;
 
     for (int col = 0; col < cols; col++)
     {
 
         colname = sqlite3_column_name(stmt, col);
-        bytes = sqlite3_column_bytes(stmt, col);
         coltype = sqlite3_column_type(stmt, col);
 
         if (strcmp(colname, "id") == 0)
@@ -458,16 +455,17 @@ cJSON *db_get_resource_by_uri(char *uri, ResourceType ty)
         switch (coltype)
         {
         case SQLITE_TEXT:
-            memset(buf, 0, 256);
-            strncpy(buf, sqlite3_column_text(stmt, col), bytes);
-            arr = cJSON_Parse(buf);
+            const char *txt = (const char *)sqlite3_column_text(stmt, col);
+            if (!txt)
+                txt = "";
+            arr = cJSON_Parse(txt);
             if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object))
             {
                 cJSON_AddItemToObject(resource, colname, arr);
             }
             else
             {
-                cJSON_AddItemToObject(resource, colname, cJSON_CreateString(buf));
+                cJSON_AddItemToObject(resource, colname, cJSON_CreateString(txt));
                 cJSON_Delete(arr);
             }
             break;
@@ -536,16 +534,13 @@ cJSON *db_get_resource(char *ri, ResourceType ty)
     resource = cJSON_CreateObject();
     int cols = sqlite3_column_count(stmt);
     const char *colname = NULL;
-    int bytes = 0;
     int coltype = 0;
-    char buf[256] = {0};
     cJSON *arr = NULL;
 
     for (int col = 0; col < cols; col++)
     {
 
         colname = sqlite3_column_name(stmt, col);
-        bytes = sqlite3_column_bytes(stmt, col);
         coltype = sqlite3_column_type(stmt, col);
 
         if (strcmp(colname, "id") == 0)
@@ -553,16 +548,17 @@ cJSON *db_get_resource(char *ri, ResourceType ty)
         switch (coltype)
         {
         case SQLITE_TEXT:
-            memset(buf, 0, 256);
-            strncpy(buf, sqlite3_column_text(stmt, col), bytes);
-            arr = cJSON_Parse(buf);
+            const char *txt = (const char *)sqlite3_column_text(stmt, col);
+            if (!txt)
+                txt = "";
+            arr = cJSON_Parse(txt);
             if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object))
             {
                 cJSON_AddItemToObject(resource, colname, arr);
             }
             else
             {
-                cJSON_AddItemToObject(resource, colname, cJSON_CreateString(buf));
+                cJSON_AddItemToObject(resource, colname, cJSON_CreateString(txt));
                 cJSON_Delete(arr);
             }
             break;
@@ -688,7 +684,7 @@ int db_store_resource(cJSON *obj, char *uri)
     rc = sqlite3_step(stmt);
     if (rc != SQLITE_DONE)
     {
-        logger("DB", LOG_LEVEL_ERROR, "Failed Insert SQL: %s, msg : %s", sql, err_msg ? err_msg : "NULL");
+        logger("DB", LOG_LEVEL_ERROR, "Failed Insert SQL: %s, rc=%d, msg : %s", sql, rc, sqlite3_errmsg(db));
         free(sql);
         sqlite3_finalize(stmt);
         if (need_tx) sqlite3_exec(db, "ROLLBACK;", NULL, NULL, &err_msg);
@@ -767,7 +763,7 @@ int db_store_resource(cJSON *obj, char *uri)
     rc = sqlite3_step(stmt);
     if (rc != SQLITE_DONE)
     {
-        logger("DB", LOG_LEVEL_ERROR, "Failed Insert SQL: %s, msg : %s", sql, err_msg ? err_msg : "NULL");
+        logger("DB", LOG_LEVEL_ERROR, "Failed Insert SQL: %s, rc=%d, msg : %s", sql, rc, sqlite3_errmsg(db));
         free(sql);
         if (need_tx) sqlite3_exec(db, "ROLLBACK;", NULL, NULL, &err_msg);
         sqlite3_finalize(stmt);
@@ -1068,7 +1064,6 @@ RTNode *db_get_all_resource_as_rtnode()
     sqlite3_stmt *res;
     const char *colname = NULL;
     char sql[1024] = {0};
-    char buf[256] = {0};
 
     sprintf(sql, "SELECT * FROM general WHERE ty != 4 AND ty != 5 AND ty != 58;");
     rc = sqlite3_prepare_v2(db, sql, -1, &res, NULL);
@@ -1088,22 +1083,22 @@ RTNode *db_get_all_resource_as_rtnode()
         {
 
             colname = sqlite3_column_name(res, col);
-            bytes = sqlite3_column_bytes(res, col);
             coltype = sqlite3_column_type(res, col);
 
             switch (coltype)
             {
             case SQLITE_TEXT:
-                memset(buf, 0, 256);
-                strncpy(buf, sqlite3_column_text(res, col), bytes);
-                arr = cJSON_Parse(buf);
+                const char *txt = (const char *)sqlite3_column_text(res, col);
+                if (!txt)
+                    txt = "";
+                arr = cJSON_Parse(txt);
                 if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object))
                 {
                     cJSON_AddItemToObject(json, colname, arr);
                 }
                 else
                 {
-                    cJSON_AddItemToObject(json, colname, cJSON_CreateString(buf));
+                    cJSON_AddItemToObject(json, colname, cJSON_CreateString(txt));
                     cJSON_Delete(arr);
                 }
                 break;
@@ -1141,16 +1136,17 @@ RTNode *db_get_all_resource_as_rtnode()
                 switch (coltype)
                 {
                 case SQLITE_TEXT:
-                    memset(buf, 0, 256);
-                    strncpy(buf, sqlite3_column_text(res2, col), bytes);
-                    arr = cJSON_Parse(buf);
+                    const char *txt = (const char *)sqlite3_column_text(res2, col);
+                    if (!txt)
+                        txt = "";
+                    arr = cJSON_Parse(txt);
                     if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object))
                     {
                         cJSON_AddItemToObject(json, colname, arr);
                     }
                     else
                     {
-                        cJSON_AddItemToObject(json, colname, cJSON_CreateString(buf));
+                        cJSON_AddItemToObject(json, colname, cJSON_CreateString(txt));
                         cJSON_Delete(arr);
                     }
                     break;
@@ -1241,20 +1237,18 @@ RTNode *db_get_cin_rtnode_list(RTNode *parent_rtnode)
             switch (coltype)
             {
                 case SQLITE_TEXT:
-                    const char *text = (const char*)sqlite3_column_text(res, col);
-                    int len = sqlite3_column_bytes(res, col);
-                    char *safe_str = malloc(len + 1);
-                    if (safe_str) {
-                        memcpy(safe_str, text, len);
-                        safe_str[len] = '\0'; 
-                        arr = cJSON_Parse(safe_str);
-                        if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object)) {
-                            cJSON_AddItemToObject(json, colname, arr);
-                        } else {
-                            cJSON_AddItemToObject(json, colname, cJSON_CreateString(safe_str));
-                            cJSON_Delete(arr);
-                        }
-                        free(safe_str);
+                    const char *txt = (const char *)sqlite3_column_text(res, col);
+                    if (!txt)
+                        txt = "";
+                    arr = cJSON_Parse(txt);
+                    if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object))
+                    {
+                        cJSON_AddItemToObject(json, colname, arr);
+                    }
+                    else
+                    {
+                        cJSON_AddItemToObject(json, colname, cJSON_CreateString(txt));
+                        cJSON_Delete(arr);
                     }
                     break;
                 case SQLITE_INTEGER:
@@ -1284,7 +1278,6 @@ RTNode *db_get_cin_rtnode_list(RTNode *parent_rtnode)
 RTNode *db_get_latest_cins()
 {
     char sql[1024] = {0};
-    char buf[256] = {0};
     const char *colname;
     int rc = 0;
     int cols, bytes, coltype;
@@ -1320,16 +1313,17 @@ RTNode *db_get_latest_cins()
             switch (coltype)
             {
             case SQLITE_TEXT:
-                memset(buf, 0, 256);
-                strncpy(buf, sqlite3_column_text(res, col), bytes);
-                arr = cJSON_Parse(buf);
+                const char *txt = (const char *)sqlite3_column_text(res, col);
+                if (!txt)
+                    txt = "";
+                arr = cJSON_Parse(txt);
                 if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object))
                 {
                     cJSON_AddItemToObject(json, colname, arr);
                 }
                 else
                 {
-                    cJSON_AddItemToObject(json, colname, cJSON_CreateString(buf));
+                    cJSON_AddItemToObject(json, colname, cJSON_CreateString(txt));
                     cJSON_Delete(arr);
                 }
                 break;
@@ -1363,7 +1357,7 @@ RTNode *db_get_latest_cins()
  */
 cJSON *db_get_cin_laol(RTNode *parent_rtnode, int laol)
 {
-    char sql[1024] = {0}, buf[256] = {0};
+    char sql[1024] = {0};
     char *ord = NULL;
     const char *colname;
     int rc = 0;
@@ -1416,16 +1410,17 @@ cJSON *db_get_cin_laol(RTNode *parent_rtnode, int laol)
         switch (coltype)
         {
         case SQLITE_TEXT:
-            memset(buf, 0, 256);
-            strncpy(buf, sqlite3_column_text(res, col), bytes);
-            arr = cJSON_Parse(buf);
+            const char *txt = (const char *)sqlite3_column_text(res, col);
+            if (!txt)
+                txt = "";
+            arr = cJSON_Parse(txt);
             if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object))
             {
                 cJSON_AddItemToObject(json, colname, arr);
             }
             else
             {
-                cJSON_AddItemToObject(json, colname, cJSON_CreateString(buf));
+                cJSON_AddItemToObject(json, colname, cJSON_CreateString(txt));
                 cJSON_Delete(arr);
             }
             break;
@@ -1573,7 +1568,9 @@ cJSON *db_get_filter_criteria(oneM2MPrimitive *o2pt)
 #if MONO_THREAD == 0
     pthread_mutex_unlock(&main_lock);
 #endif
-    logger("DB", LOG_LEVEL_DEBUG, "Forbidden URI : %s", cJSON_Print(forbiddenURI));
+    char *fu_dbg = cJSON_Print(forbiddenURI);
+    logger("DB", LOG_LEVEL_DEBUG, "Forbidden URI : %s", fu_dbg ? fu_dbg : "(null)");
+    free(fu_dbg);
     if (cJSON_GetArraySize(forbiddenURI) > 0)
     {
         strcat(sql, "(");
@@ -1879,43 +1876,64 @@ bool do_uri_exist(cJSON *list, char *uri)
 
 cJSON *getForbiddenUri(cJSON *acp_list)
 {
-    char buf[256] = {0};
+    const char *head = "SELECT uri FROM 'general' WHERE ";
+    const char *term = "acpi LIKE '%\"%s\"%%' OR ";
     int rc = 0;
-    int cols = 0, bytes = 0, coltype = 0;
-    cJSON *json, *root;
     sqlite3_stmt *res = NULL;
-    const char *colname = NULL;
-    char sql[2048] = {0};
     cJSON *ptr = NULL;
     cJSON *result = cJSON_CreateArray();
+    size_t cap = 0, len = 0;
+    int terms = 0;
+    char *sql = NULL;
 
     if (cJSON_GetArraySize(acp_list) == 0)
     {
         return result;
     }
 
-    strcat(sql, "SELECT uri FROM 'general' WHERE ");
+    // size the statement from the actual URI lengths instead of a fixed buffer
+    cap = strlen(head) + 2;
     cJSON_ArrayForEach(ptr, acp_list)
     {
         if (cJSON_IsString(ptr))
-        {
-            sprintf(buf, "acpi LIKE '%%\"%s\"%%' OR ", cJSON_GetStringValue(ptr));
-            strcat(sql, buf);
-        }
+            cap += strlen(term) + strlen(cJSON_GetStringValue(ptr));
     }
-    sql[strlen(sql) - 3] = '\0';
-    strcat(sql, ";");
+    sql = malloc(cap);
+    if (!sql)
+    {
+        logger("DB", LOG_LEVEL_ERROR, "getForbiddenUri: out of memory");
+        return result;
+    }
+
+    len = (size_t)snprintf(sql, cap, "%s", head);
+    cJSON_ArrayForEach(ptr, acp_list)
+    {
+        if (!cJSON_IsString(ptr))
+            continue;
+        len += (size_t)snprintf(sql + len, cap - len, "acpi LIKE '%%\"%s\"%%' OR ",
+                                cJSON_GetStringValue(ptr));
+        terms++;
+    }
+    if (terms == 0)
+    {
+        free(sql);
+        return result;
+    }
+    len -= 3; // drop the trailing " OR "
+    snprintf(sql + len, cap - len, ";");
+
     rc = sqlite3_prepare_v2(db, sql, -1, &res, NULL);
+    free(sql);
     if (rc != SQLITE_OK)
     {
         logger("DB", LOG_LEVEL_ERROR, "Failed select, %d", rc);
-        return 0;
+        return result;
     }
 
     rc = sqlite3_step(res);
     while (rc == SQLITE_ROW)
     {
-        cJSON_AddItemToArray(result, cJSON_CreateString(sqlite3_column_text(res, 0)));
+        cJSON_AddItemToArray(result, cJSON_CreateString((const char *)sqlite3_column_text(res, 0)));
         rc = sqlite3_step(res);
     }
 
@@ -2403,7 +2421,7 @@ int db_tsi_check_dgt_dup(const char *ts_ri, const char *dgt)
 
 cJSON *db_get_tsi_laol(RTNode *parent_rtnode, int laol) {
     const char *ord = (laol == 0) ? "DESC" : "ASC";
-    char sql[1024], buf[256];
+    char sql[1024];
     sqlite3_stmt *res = NULL;
     snprintf(sql, sizeof(sql),
              "SELECT * FROM general, tsi WHERE pi='%s' AND general.id = tsi.id "
@@ -2423,11 +2441,12 @@ cJSON *db_get_tsi_laol(RTNode *parent_rtnode, int laol) {
         if (bytes == 0) continue;
 
         if (coltype == SQLITE_TEXT) {
-            memset(buf, 0, sizeof(buf));
-            strncpy(buf, (const char*)sqlite3_column_text(res, col), bytes);
-            cJSON *arr = cJSON_Parse(buf);
+            const char *txt = (const char *)sqlite3_column_text(res, col);
+            if (!txt)
+                txt = "";
+            cJSON *arr = cJSON_Parse(txt);
             if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object)) cJSON_AddItemToObject(json, colname, arr);
-            else { cJSON_AddItemToObject(json, colname, cJSON_CreateString(buf)); cJSON_Delete(arr); }
+            else { cJSON_AddItemToObject(json, colname, cJSON_CreateString(txt)); cJSON_Delete(arr); }
         } else if (coltype == SQLITE_INTEGER) {
             cJSON_AddItemToObject(json, colname, cJSON_CreateNumber(sqlite3_column_int(res, col)));
         }
