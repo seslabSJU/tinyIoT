@@ -23,6 +23,8 @@ void free_o2pt(oneM2MPrimitive* o2pt);
 void free_all_resource(RTNode* rtnode);
 bool isExpired(RTNode* rtnode);
 
+const char* get_annc_resource_key(cJSON* obj, ResourceType ty, char* buf, size_t buflen);
+cJSON* modified_attributes(cJSON* before, cJSON* after, cJSON* req);
 void update_resource(cJSON* old_obj, cJSON* new_obj);
 int parsePoa(char* poa_str, Protocol* prot, char** host, int* port, char** path);
 RTNode* get_rtnode(oneM2MPrimitive* o2pt);
@@ -36,6 +38,7 @@ cJSON* getNoPermAcopDiscovery(oneM2MPrimitive* o2pt, RTNode* rtnode, ACOP acop);
 ResourceAddressingType checkResourceAddressingType(char* uri);
 bool isSPIDLocal(char* address);
 bool isSpRelativeLocal(char* address);
+char* toSpRelative(char* address);
 
 // Remote-CSE
 int register_remote_cse();
@@ -50,13 +53,16 @@ void add_subs(RTNode* parent, RTNode* sub);
 void detach_subs(RTNode* parent, RTNode* sub);
 
 // Announcement
-int handle_annc_create(RTNode* parent_rtnode, cJSON* resource_obj, cJSON* at_obj, cJSON* final_at);
-int handle_annc_update(RTNode* target_rtnode, cJSON* at_obj, cJSON* final_at);
-void process_annc_at_update(RTNode* target_rtnode, cJSON* body);
+int handle_annc_create(oneM2MPrimitive* o2pt, RTNode* parent_rtnode, cJSON* resource_obj, cJSON* at_obj, cJSON* final_at);
+int handle_annc_update(oneM2MPrimitive* o2pt, RTNode* target_rtnode, cJSON* at_obj, cJSON* final_at);
+void process_annc_at_update(oneM2MPrimitive* o2pt, RTNode* target_rtnode, cJSON* body);
 int build_annc_attrs(cJSON* dst, cJSON* src, ResourceType ty);
-void validate_aa(oneM2MPrimitive* o2pt, cJSON* resource, ResourceType ty);
+int validate_aa(oneM2MPrimitive* o2pt, cJSON* resource, ResourceType ty, cJSON* stored);
 void announce_to_annc(oneM2MPrimitive* o2pt, RTNode* target_rtnode, cJSON* prev_aa, cJSON* upd_body);
 int create_remote_cba(char* poa, char** cbA_url);
+char* discover_ri_by_lnk(RTNode* csr, const char* parent_uri, ResourceType ty, const char* lnk_value);
+int create_remote_csra(char* target_csi, char** csrA_url);
+cJSON* discover_resource_by_attr(RTNode* csr, const char* parent_uri, ResourceType ty, const char* attr, const char* value, bool use_filter);
 int deregister_remote_cba(char* cbA_url);
 int deregister_remote_annc(RTNode* target_rtnode, cJSON* delete_at_list, cJSON* keep_out);
 void removeChildAnnc(RTNode* rtnode, char* at);
@@ -189,6 +195,7 @@ int get_acop(oneM2MPrimitive* o2pt, char* origin, RTNode* node);
 int get_acop_macp(oneM2MPrimitive* o2pt, RTNode* rtnode);
 int get_acop_origin(oneM2MPrimitive* o2pt, char* origin, RTNode* acp_rtnode, int flag);
 int has_privilege(oneM2MPrimitive* o2pt, char* acpi, ACOP acop);
+RTNode* resolve_acpi(char* acpi, bool* is_remote);
 
 ResourceType http_parse_object_type(header_t* headers);
 ResourceType coap_parse_object_type(int object_type);
@@ -218,7 +225,7 @@ bool is_standard_fcnt_attribute(const char *attrName);
 cJSON *extract_custom_attributes(cJSON *fcnt);
 int validate_shortname_cnd(const char *shortname, const char *cnd, char **error_msg);
 int validate_custom_attributes(const char *shortname, cJSON *customAttrs, const char *cnd, char **error_msg);
-int validate_fcnt(oneM2MPrimitive *o2pt, cJSON *fcnt, Operation op);
+int validate_fcnt(oneM2MPrimitive *o2pt, cJSON *fcnt, Operation op, cJSON *stored);
 int calculate_content_size(cJSON *customAttrs);
 void increment_parent_statetag(RTNode *parent_rtnode);
 

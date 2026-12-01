@@ -102,6 +102,7 @@ int notify_onem2m_resource(oneM2MPrimitive *o2pt, RTNode *target_rtnode);
 int fopt_onem2m_resource(oneM2MPrimitive *o2pt, RTNode *parent_rtnode);
 int discover_onem2m_resource(oneM2MPrimitive *o2pt, RTNode *target_rtnode);
 int forwarding_onem2m_resource(oneM2MPrimitive *o2pt, RTNode *target_rtnode);
+int send_onem2m_request(oneM2MPrimitive *o2pt, char *target);
 
 int create_ae(oneM2MPrimitive *o2pt, RTNode *parent_rtnode);
 int create_cnt(oneM2MPrimitive *o2pt, RTNode *parent_rtnode);
@@ -175,7 +176,7 @@ void parse_filter_criteria(cJSON *fc);
 bool parse_qs(cJSON *qs);
 void route(oneM2MPrimitive *o2pt);
 void add_general_attribute(cJSON *root, RTNode *parent_rtnode, ResourceType ty);
-char *create_remote_annc(RTNode *parent_rtnode, cJSON *obj, char *at);
+char *create_remote_annc(oneM2MPrimitive *o2pt, RTNode *parent_rtnode, cJSON *obj, char *at);
 int create_annc(oneM2MPrimitive *o2pt, RTNode *parent_rtnode);
 int update_annc(oneM2MPrimitive *o2pt, RTNode *parent_rtnode);
 

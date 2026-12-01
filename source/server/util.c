@@ -51,6 +51,17 @@ static const char* get_fcnt_response_key(cJSON *fcnt_obj, ResourceType ty) {
 	return get_resource_key(ty);
 }
 
+/**
+ * @brief Response key for a <flexContainer> or its announced variant. The announced
+ *        variant is "<specialization>Annc", which has to be composed, so the caller
+ *        provides the buffer.
+ */
+static const char* fcnt_key(cJSON *obj, ResourceType ty, char *buf, size_t buflen) {
+	if (ty == RT_FCNTA)
+		return get_annc_resource_key(obj, ty, buf, buflen);
+	return get_fcnt_response_key(obj, ty);
+}
+
 static const char* get_fcin_response_key(cJSON *parent_fcnt_obj) {
 	cJSON *cnd = parent_fcnt_obj ? cJSON_GetObjectItem(parent_fcnt_obj, "cnd") : NULL;
 	if (cnd && cJSON_IsString(cnd)) {
@@ -180,8 +191,14 @@ ResourceType http_parse_object_type(header_t* headers)
 	case 10005:
 		ty = RT_CBA;
 		break;
+	case 10016:
+		ty = RT_CSRA;
+		break;
 	case 10009:
 		ty = RT_GRPA;
+		break;
+	case 10028:
+		ty = RT_FCNTA;
 		break;
 	case 10029:
 		ty = RT_TSA;
@@ -348,6 +365,9 @@ char* get_resource_key(ResourceType ty)
 	case RT_CBA:
 		key = "m2m:cbA";
 		break;
+	case RT_CSRA:
+		key = "m2m:csrA";
+		break;
 	case RT_FCNTA:
 		key = "m2m:fcntA";
 		break;
@@ -409,6 +429,8 @@ ResourceType parse_object_type_cjson(cJSON* cjson)
 		ty = RT_CSR;
 	else if (cJSON_GetObjectItem(cjson, "m2m:cba"))
 		ty = RT_CBA;
+	else if (cJSON_GetObjectItem(cjson, "m2m:csra"))
+		ty = RT_CSRA;
 	else if (cJSON_GetObjectItem(cjson, "m2m:aea"))
 		ty = RT_AEA;
 	else if (cJSON_GetObjectItem(cjson, "m2m:cnta"))
@@ -436,6 +458,13 @@ ResourceType parse_object_type_cjson(cJSON* cjson)
 				// For update requests, 'cnd' might not be present
 				if (strchr(item->string, ':'))
 				{
+					// "<specialization>Annc" is the announced variant
+					size_t len = strlen(item->string);
+					if (len > 4 && !strcmp(item->string + len - 4, "Annc"))
+					{
+						ty = RT_FCNTA;
+						break;
+					}
 					cJSON *cnd = cJSON_GetObjectItem(item, "cnd");
 					if (cnd && cnd->type == cJSON_String)
 					{
@@ -496,6 +525,9 @@ char* resource_identifier(ResourceType ty, char* ct)
 		break;
 	case RT_CBA:
 		strcpy(ri, "10005-");
+		break;
+	case RT_CSRA:
+		strcpy(ri, "10016-");
 		break;
 	case RT_AEA:
 		strcpy(ri, "10002-");
@@ -1514,13 +1546,27 @@ int check_privilege(oneM2MPrimitive* o2pt, RTNode* rtnode, ACOP acop)
 	// Annc shortcut hosting -> remote
 	if (acop != ACOP_CREATE && rtnode->ty > 10000 && rtnode->ty < 20000) {
 		char *lnk = cJSON_GetObjectItem(rtnode->obj, "lnk")->valuestring;
-		if ((acop == ACOP_UPDATE || acop == ACOP_DELETE) && checkResourceCseID(lnk, o2pt->fr)) {
-			logger("UTIL", LOG_LEVEL_DEBUG, "originator is the cse of the owner of the resource");
-			return 0;
+		if (checkResourceCseID(lnk, o2pt->fr)) {
+			if (acop == ACOP_UPDATE || acop == ACOP_DELETE) {
+				logger("UTIL", LOG_LEVEL_DEBUG, "originator is the cse of the owner of the resource");
+				return 0;
+			}
+
+		} else {
+			if (acop == ACOP_DELETE) {
+				logger("UTIL", LOG_LEVEL_DEBUG, "originator is not the cse of the owner of the resource");
+				return deny_privilege(o2pt);
+			}
 		}
 	}
 
 	// Annc shortcut remote -> hosting
+	// remote cse already checked privielege of originator to access the <Annc> resource,
+	// and the <Annc> resource has same privilege as the original resource,
+	// so hosting cse can believe the remote cse's request and allow the remote cse to access the originar resource
+	// announcementSyncType (ast) exists from R4: only then may the remote CSE update through the annc
+#if CSE_RVI >= RVI_4
+	if (o2pt->rvi >= RVI_4)
 	{
 		cJSON *ast = cJSON_GetObjectItem(rtnode->obj, "ast");
 		if (ast) {
@@ -1537,6 +1583,7 @@ int check_privilege(oneM2MPrimitive* o2pt, RTNode* rtnode, ACOP acop)
 			}
 		} 
 	}
+#endif
 
 	/*
 	 * Resolve the effective policy before applying owner/creator defaults.
@@ -1580,6 +1627,48 @@ int check_privilege(oneM2MPrimitive* o2pt, RTNode* rtnode, ACOP acop)
 	return deny_privilege(o2pt);
 }
 
+/**
+ * @brief Resolve an acpi entry to the resource it references. An ACP hosted on
+ *        another CSE is RETRIEVEd from there with this CSE's CSE-ID as the
+ *        originator (reading an ACP is governed by its pvs, which the actual
+ *        requester usually does not hold).
+ * @param is_remote out: true if the node was fetched remotely; the caller must
+ *        free_rtnode() it after use
+ * @return resource node (caller checks ty), or NULL if not found / unreachable
+ */
+RTNode* resolve_acpi(char* acpi, bool* is_remote)
+{
+	*is_remote = false;
+	if (!acpi)
+		return NULL;
+
+	char* addr = acpi;
+	if (checkResourceAddressingType(acpi) == ABSOLUTE && isSPIDLocal(acpi))
+	{
+		// within our SP: "//<SP-ID>/<CSE-ID>/..." -> "/<CSE-ID>/..."
+		if (!(addr = strchr(acpi + 2, '/')))
+			return NULL;
+	}
+	// another SP's absolute address stays as is and is routed like any remote one
+
+	if (addr[0] != '/')
+		return find_rtnode(addr);
+
+	if (isSpRelativeLocal(addr))
+	{
+		// "/<our CSE-ID>/<rest>": find_rtnode() only takes CSE-relative addresses
+		char* rest = strchr(addr + 1, '/');
+		return rest ? find_rtnode(rest + 1) : NULL;
+	}
+
+	int rsc = 0;
+	RTNode* acp = get_remote_resource(addr, "/" CSE_BASE_RI, &rsc);
+	if (!acp)
+		logger("UTIL", LOG_LEVEL_DEBUG, "remote acp %s not retrieved (rsc %d)", addr, rsc);
+	*is_remote = (acp != NULL);
+	return acp;
+}
+
 static int get_acop_from_acpi_list(oneM2MPrimitive* o2pt, char* origin, cJSON* acpi_list)
 {
 	int acop = 0;
@@ -1597,11 +1686,14 @@ static int get_acop_from_acpi_list(oneM2MPrimitive* o2pt, char* origin, cJSON* a
 			continue;
 		}
 
-		RTNode* acp = find_rtnode(acpi->valuestring);
+		bool is_remote = false;
+		RTNode* acp = resolve_acpi(acpi->valuestring, &is_remote);
 		if (acp && acp->ty == RT_ACP)
 		{
 			acop = (acop | get_acop_origin(o2pt, origin, acp, 0));
 		}
+		if (is_remote)
+			free_rtnode(acp);
 	}
 
 	return acop;
@@ -1650,7 +1742,6 @@ int check_macp_privilege(oneM2MPrimitive* o2pt, RTNode* rtnode, ACOP acop)
 int get_acop(oneM2MPrimitive* o2pt, char* corigin, RTNode* rtnode)
 {
 	int acop = 0;
-	int valid_flag = 0;
 
 #ifdef ADMIN_AE_ID
 	if (!strcmp(corigin, ADMIN_AE_ID))
@@ -1665,9 +1756,14 @@ int get_acop(oneM2MPrimitive* o2pt, char* corigin, RTNode* rtnode)
 		return acop;
 	}
 
+	/*
+	 * TS-0001 (R3+): the default access policy applies only when acpi is not
+	 * set, and that case is handled by check_privilege(). An acpi whose ACPs are
+	 * all invalid or unreachable grants nothing.
+	 */
 	cJSON* acpiArr = get_acpi_rtnode(rtnode);
 	if (!acpiArr)
-		return DEFAULT_ACOP;
+		return 0;
 	logger("UTIL", LOG_LEVEL_DEBUG, "get_acop : %s", rtnode->uri);
 
 	cJSON* acpi = NULL;
@@ -1677,20 +1773,17 @@ int get_acop(oneM2MPrimitive* o2pt, char* corigin, RTNode* rtnode)
 		{
 			continue;
 		}
-		RTNode* acp = find_rtnode(acpi->valuestring);
+		bool is_remote = false;
+		RTNode* acp = resolve_acpi(acpi->valuestring, &is_remote);
 		if (acp && acp->ty == RT_ACP)
 		{
 			acop = (acop | get_acop_origin(o2pt, corigin, acp, 0));
-			valid_flag = 1;
 		}
-	}
-	
-	if (valid_flag) {
-		return acop;
-	} else {
-		return DEFAULT_ACOP;
+		if (is_remote)
+			free_rtnode(acp);
 	}
 
+	return acop;
 }
 
 int get_acop_macp(oneM2MPrimitive* o2pt, RTNode* rtnode)
@@ -1917,8 +2010,11 @@ int has_privilege(oneM2MPrimitive* o2pt, char* acpi, ACOP acop)
 	if (!acpi)
 		return 1;
 
-	RTNode* acp = find_rtnode(acpi);
+	bool is_remote = false;
+	RTNode* acp = resolve_acpi(acpi, &is_remote);
 	int result = get_acop_origin(o2pt, origin, acp, 0);
+	if (is_remote)
+		free_rtnode(acp);
 	if ((result & acop) == acop)
 	{
 		return 1;
@@ -1971,13 +2067,11 @@ int check_acpi_update_privilege(oneM2MPrimitive* o2pt, RTNode* target_rtnode)
 			continue;
 		}
 
-		RTNode* acp = find_rtnode(acpi->valuestring);
-		if (!acp || acp->ty != RT_ACP)
-		{
-			continue;
-		}
-
-		int pvs_acop = get_acop_origin(o2pt, origin, acp, 1);
+		bool is_remote = false;
+		RTNode* acp = resolve_acpi(acpi->valuestring, &is_remote);
+		int pvs_acop = (acp && acp->ty == RT_ACP) ? get_acop_origin(o2pt, origin, acp, 1) : 0;
+		if (is_remote)
+			free_rtnode(acp);
 		if ((pvs_acop & ACOP_UPDATE) == ACOP_UPDATE)
 		{
 			return 0;
@@ -2334,10 +2428,11 @@ int make_response_body(oneM2MPrimitive* o2pt, RTNode* target_rtnode)
 		root = NULL;
 		break;
 	case RCN_ATTRIBUTES:
-		if (target_rtnode->ty == RT_FCNT)
+		if (target_rtnode->ty == RT_FCNT || target_rtnode->ty == RT_FCNTA)
 		{
 			// For FlexContainer, resolve the SDT shortname from `cnd`
-			const char *key = get_fcnt_response_key(target_rtnode->obj, target_rtnode->ty);
+			char kbuf[128];
+			const char *key = fcnt_key(target_rtnode->obj, target_rtnode->ty, kbuf, sizeof(kbuf));
 			cJSON *fcnt_copy = cJSON_Duplicate(target_rtnode->obj, true);
 			sanitize_fcnt_response(fcnt_copy);
 			cJSON_AddItemToObject(root, key, fcnt_copy);
@@ -2438,10 +2533,11 @@ int make_response_body(oneM2MPrimitive* o2pt, RTNode* target_rtnode)
 		}
 		if (o2pt->op == OP_CREATE)
 		{
-			if (target_rtnode->ty == RT_FCNT)
+			if (target_rtnode->ty == RT_FCNT || target_rtnode->ty == RT_FCNTA)
 			{
 				// For FlexContainer, resolve the SDT shortname from `cnd`
-				const char *key = get_fcnt_response_key(target_rtnode->obj, target_rtnode->ty);
+				char kbuf[128];
+				const char *key = fcnt_key(target_rtnode->obj, target_rtnode->ty, kbuf, sizeof(kbuf));
 				cJSON *fcnt_copy = cJSON_Duplicate(target_rtnode->obj, true);
 				sanitize_fcnt_response(fcnt_copy);
 				cJSON_AddItemToObject(root, key, fcnt_copy);
@@ -2458,16 +2554,14 @@ int make_response_body(oneM2MPrimitive* o2pt, RTNode* target_rtnode)
 				pjson2 = cJSON_GetObjectItem(o2pt->request_pc, get_resource_key(target_rtnode->ty));
 				pjson3 = cJSON_GetObjectItem(root, get_resource_key(target_rtnode->ty));
 			}
-			// 수정 후
+			// only what the CSE assigned or changed relative to the request
 			if (pjson2 && pjson3) {
-				pjson = NULL;
-				cJSON_ArrayForEach(pjson, pjson2){
-					cJSON_DeleteItemFromObject(pjson3, pjson->string);
-				}
+				cJSON_ReplaceItemInObject(root, pjson3->string, modified_attributes(pjson2, pjson3, pjson2));
 			}
 		}
 		else
 		{
+			// UPDATE: replaced in update_onem2m_resource(), which holds the pre-update resource
 			root = cJSON_Duplicate(o2pt->request_pc, true);
 		}
 		break;
@@ -2532,9 +2626,10 @@ int make_response_body_retrieve(oneM2MPrimitive* o2pt, RTNode* target_rtnode, cJ
 	cJSON *pjson = NULL;
 	PIMap *pi_map = NULL;
 
+	char target_kbuf[128];
 	const char *target_key = get_resource_key(target_rtnode->ty);
-	if (target_rtnode->ty == RT_FCNT) {
-		target_key = get_fcnt_response_key(target_rtnode->obj, target_rtnode->ty);
+	if (target_rtnode->ty == RT_FCNT || target_rtnode->ty == RT_FCNTA) {
+		target_key = fcnt_key(target_rtnode->obj, target_rtnode->ty, target_kbuf, sizeof(target_kbuf));
 	} else if (target_rtnode->ty == RT_FCIN && target_rtnode->parent && target_rtnode->parent->ty == RT_FCNT) {
 		target_key = get_fcin_response_key(target_rtnode->parent->obj);
 	}
@@ -2897,6 +2992,35 @@ bool isSpRelativeLocal(char* address)
 	cseid[len] = '\0';
 
 	return strcmp(cseid, CSE_BASE_RI) == 0 || strcmp(cseid, CSE_BASE_NAME) == 0;
+}
+
+/**
+ * @brief Convert an address of a resource hosted here to SP-relative form, so a
+ *        remote CSE resolves it against this CSE instead of its own tree.
+ *        CSE-relative gets our CSE-ID prefixed, absolute within our SP drops the
+ *        SP-ID; SP-relative and other-SP absolute addresses are returned as is.
+ * @return heap-allocated address (caller frees), or NULL if `address` is NULL
+ */
+char* toSpRelative(char* address)
+{
+	if (!address) return NULL;
+
+	char buf[1024];
+	switch (checkResourceAddressingType(address))
+	{
+	case CSE_RELATIVE:
+		snprintf(buf, sizeof(buf), "/%s/%s", CSE_BASE_RI, address);
+		return strdup(buf);
+	case ABSOLUTE:
+		if (isSPIDLocal(address))
+		{
+			char* cse = strchr(address + 2, '/');
+			if (cse) return strdup(cse);
+		}
+		return strdup(address);
+	default:
+		return strdup(address);
+	}
 }
 
 int rsc_to_http_status(int rsc, char** msg)
@@ -3345,6 +3469,8 @@ cJSON* getResource(cJSON* root, ResourceType ty)
 		return cJSON_GetObjectItem(root, "m2m:aeA");
 	case RT_CBA:
 		return cJSON_GetObjectItem(root, "m2m:cbA");
+	case RT_CSRA:
+		return cJSON_GetObjectItem(root, "m2m:csrA");
 	case RT_CINA:
 		return cJSON_GetObjectItem(root, "m2m:cinA");
 	case RT_CNTA:
@@ -3373,7 +3499,22 @@ cJSON* getResource(cJSON* root, ResourceType ty)
 	case RT_FCIN:
 		return cJSON_GetObjectItem(root, "m2m:fcin");
 	case RT_FCNTA:
-		return cJSON_GetObjectItem(root, "m2m:fcntA");
+	{
+		cJSON *res = cJSON_GetObjectItem(root, "m2m:fcntA");
+		if (!res)
+		{
+			cJSON *item = root->child;
+			while (item)
+			{
+				size_t len = item->string ? strlen(item->string) : 0;
+				if (item->type == cJSON_Object && len > 4 && strchr(item->string, ':') &&
+					!strcmp(item->string + len - 4, "Annc"))
+					return item;
+				item = item->next;
+			}
+		}
+		return res;
+	}
 	case RT_TS:
 		return cJSON_GetObjectItem(root, "m2m:ts");
 	case RT_TSI:
@@ -3951,6 +4092,40 @@ int notify_to_nu(RTNode* sub_rtnode, cJSON* noti_cjson, int net)
 	return RSC_OK;
 }
 
+/**
+ * @brief Content for rcn=modifiedAttributes: the attributes of `after` that the
+ *        CSE assigned or changed relative to `before`, minus those whose value is
+ *        exactly what the request provided. Attributes removed by the CSE are
+ *        reported as null.
+ * @param before CREATE: the request content; UPDATE: the resource before the update
+ * @param after  the resource as stored
+ * @param req    the request content
+ * @return new object (caller owns)
+ */
+cJSON* modified_attributes(cJSON* before, cJSON* after, cJSON* req)
+{
+	cJSON* res = cJSON_CreateObject();
+	cJSON* v = NULL;
+	cJSON_ArrayForEach(v, after)
+	{
+		cJSON* old = cJSON_GetObjectItem(before, v->string);
+		cJSON* asked = cJSON_GetObjectItem(req, v->string);
+		if ((old && cJSON_Compare(v, old, true)) || (asked && cJSON_Compare(v, asked, true)))
+			continue;
+		cJSON_AddItemToObject(res, v->string, cJSON_Duplicate(v, true));
+	}
+	cJSON_ArrayForEach(v, before)
+	{
+		if (cJSON_GetObjectItem(after, v->string))
+			continue;
+		cJSON* asked = cJSON_GetObjectItem(req, v->string);
+		if (asked && cJSON_IsNull(asked))
+			continue;	// removal was what the request asked for
+		cJSON_AddItemToObject(res, v->string, cJSON_CreateNull());
+	}
+	return res;
+}
+
 void update_resource(cJSON* old_obj, cJSON* new_obj)
 {
 	cJSON* pjson = new_obj->child;
@@ -4207,12 +4382,16 @@ int validate_acpi(oneM2MPrimitive* o2pt, cJSON* acpiAttr, Operation op)
 			return handle_error(o2pt, RSC_BAD_REQUEST, "attribute `acpi` contains an invalid resource identifier");
 		}
 
-		RTNode* acp = find_rtnode(acpi->valuestring);
+		bool is_remote = false;
+		RTNode* acp = resolve_acpi(acpi->valuestring, &is_remote);
 		if (!acp)
 		{
 			return handle_error(o2pt, RSC_BAD_REQUEST, "resource `acp` is not found");
 		}
-		if (acp->ty != RT_ACP)
+		ResourceType acp_ty = acp->ty;
+		if (is_remote)
+			free_rtnode(acp);
+		if (acp_ty != RT_ACP)
 		{
 			return handle_error(o2pt, RSC_BAD_REQUEST, "attribute `acpi` does not reference an accessControlPolicy resource");
 		}
@@ -4639,9 +4818,102 @@ static char* cba_url_from_response(const char* poa, cJSON* response_pc)
 }
 
 /**
+ * @brief Search a cJSON tree for an object whose string attribute `attr`
+ *        equals `value`.
+ */
+static cJSON* find_object_by_attr(cJSON* node, const char* attr, const char* value)
+{
+	if (!node)
+		return NULL;
+
+	if (cJSON_IsObject(node))
+	{
+		cJSON* a = cJSON_GetObjectItem(node, attr);
+		if (a && cJSON_IsString(a) && a->valuestring && !strcmp(a->valuestring, value))
+			return node;
+	}
+
+	if (cJSON_IsObject(node) || cJSON_IsArray(node))
+	{
+		cJSON* child = NULL;
+		cJSON_ArrayForEach(child, node)
+		{
+			cJSON* found = find_object_by_attr(child, attr, value);
+			if (found)
+				return found;
+		}
+	}
+	return NULL;
+}
+
+/**
+ * @brief Find, under `parent_uri` on a remote CSE, the child of type `ty`
+ *        whose attribute `attr` equals `value`. The remote CSE assigns its own
+ *        rn/ri, so an existing resource cannot be addressed deterministically;
+ *        it has to be discovered by an attribute whose value we know.
+ * @param csr CSR rtnode of the (next-hop) CSE to query through
+ * @param parent_uri SP-relative address of the parent to search under
+ * @param use_filter send `attr=value` as a filter criteria so the remote CSE returns only the match;
+ *        otherwise fetch every child of type `ty` and match `attr` here
+ * @return duplicate of the matching resource (caller cJSON_Delete()s it), or NULL
+ */
+cJSON* discover_resource_by_attr(RTNode* csr, const char* parent_uri, ResourceType ty, const char* attr, const char* value, bool use_filter)
+{
+	oneM2MPrimitive* o2pt = (oneM2MPrimitive*)calloc(1, sizeof(oneM2MPrimitive));
+	o2pt->fr = strdup("/" CSE_BASE_RI);
+	o2pt->to = strdup(parent_uri);
+	o2pt->op = OP_RETRIEVE;
+	o2pt->rqi = strdup("discover-attr");
+	o2pt->rvi = CSE_RVI;
+	o2pt->rcn = RCN_ATTRIBUTES_AND_CHILD_RESOURCES;
+	o2pt->rcn_explicit = true; // http_forwarding() only puts rcn on the wire when this is set
+	o2pt->fc = cJSON_CreateObject();
+	cJSON* ty_arr = cJSON_CreateArray();
+	cJSON_AddItemToArray(ty_arr, cJSON_CreateNumber(ty));
+	cJSON_AddItemToObject(o2pt->fc, "ty", ty_arr);
+	cJSON_AddNumberToObject(o2pt->fc, "lvl", 1);
+	if (use_filter)
+		cJSON_AddStringToObject(o2pt->fc, attr, value);
+
+	int rsc = forwarding_onem2m_resource(o2pt, csr);
+	cJSON* found = NULL;
+	if (rsc < 4000 && o2pt->response_pc)
+	{
+		cJSON* match = find_object_by_attr(o2pt->response_pc, attr, value);
+		if (match)
+			found = cJSON_Duplicate(match, true);
+	}
+	free_o2pt(o2pt);
+	return found;
+}
+
+/**
+ * @brief Recover the `ri` of a resource that already exists remotely (CREATE
+ *        returned CONFLICT); see discover_resource_by_attr().
+ * @return heap-allocated `ri` string, or NULL if not found / query failed
+ */
+char* discover_ri_by_lnk(RTNode* csr, const char* parent_uri, ResourceType ty, const char* lnk_value)
+{
+	cJSON* res = discover_resource_by_attr(csr, parent_uri, ty, "lnk", lnk_value, true);
+	if (!res)
+		return NULL;
+	cJSON* ri_json = cJSON_GetObjectItem(res, "ri");
+	char* ri = (ri_json && cJSON_IsString(ri_json) && ri_json->valuestring) ? strdup(ri_json->valuestring) : NULL;
+	cJSON_Delete(res);
+	return ri;
+}
+
+static const char* csr_csi(RTNode* csr)
+{
+	cJSON* csi = csr ? cJSON_GetObjectItem(csr->obj, "csi") : NULL;
+	return (csi && cJSON_IsString(csi)) ? csi->valuestring : NULL;
+}
+
+/**
  * @brief create remote cse
- * @param poa poa of remote cse(SP_RELATIVE)
- * @param cse_name name of remote cse
+ * @param poa csi of remote cse(SP_RELATIVE)
+ * @param cbA_url pointer to store the URL of the created cbA
+ * @return 0 if success, -1 if failed
  */
 int create_remote_cba(char* poa, char** cbA_url)
 {
@@ -4656,56 +4928,6 @@ int create_remote_cba(char* poa, char** cbA_url)
 	
 	char target_cb[512] = { 0 };
 	snprintf(target_cb, sizeof(target_cb), "%s/-", poa);
-	const char* cba_rn = CSE_BASE_RI "_cba";
-	
-	// Deterministic structured address of our <CSEBaseAnnc> under the target <CSEBase>.
-	char structured_buf[1024] = { 0 };
-	sprintf(structured_buf, "%s/%s", target_cb, cba_rn);
-
-	cJSON* stale_at_item = NULL;
-	{
-		cJSON* existing_at = cJSON_GetObjectItem(rt->cb->obj, "at");
-		cJSON* at_item = NULL;
-		size_t poa_len = strlen(poa);
-		cJSON_ArrayForEach(at_item, existing_at)
-		{
-			if (cJSON_IsString(at_item) && at_item->valuestring &&
-				!strncmp(at_item->valuestring, poa, poa_len) && at_item->valuestring[poa_len] == '/')
-			{
-				// Trust the cached `at` value; do not round-trip to the remote CSE.
-				*cbA_url = strdup(at_item->valuestring);
-				logger("UTIL", LOG_LEVEL_DEBUG, "cbA cached / target: %s", *cbA_url);
-				return 0;
-
-				// -- disabled: verify the cbA still exists remotely before reusing it --
-				// oneM2MPrimitive* vo2pt = (oneM2MPrimitive*)calloc(sizeof(oneM2MPrimitive), 1);
-				// vo2pt->fr = strdup("/" CSE_BASE_RI);
-				// vo2pt->to = strdup(structured_buf);   // stable rn-based address, not the cached ri
-				// vo2pt->op = OP_RETRIEVE;
-				// vo2pt->rqi = strdup("verify-cba");
-				// vo2pt->rvi = CSE_RVI;
-				// int vrsc = forwarding_onem2m_resource(vo2pt, csr);
-				//
-				// if (vrsc == RSC_OK)
-				// {
-				// 	char* alive_url = cba_url_from_response(poa, vo2pt->response_pc);
-				// 	free_o2pt(vo2pt);
-				// 	if (alive_url && !strcmp(alive_url, at_item->valuestring))
-				// 	{
-				// 		*cbA_url = alive_url;
-				// 		return 0;
-				// 	}
-				// 	if (alive_url)
-				// 		*cbA_url = alive_url;
-				// 	stale_at_item = at_item;
-				// 	break;
-				// }
-				// free_o2pt(vo2pt);
-				// stale_at_item = at_item;
-				// break;
-			}
-		}
-	}
 
 	if (!*cbA_url)
 	{
@@ -4718,7 +4940,7 @@ int create_remote_cba(char* poa, char** cbA_url)
 	{
 		oneM2MPrimitive* o2pt = (oneM2MPrimitive*)calloc(sizeof(oneM2MPrimitive), 1);
 		o2pt->fr = strdup("/" CSE_BASE_RI);
-		o2pt->to = strdup(target_cb); // using unstructured poa
+		o2pt->to = strdup(target_cb); // using structured poa
 		logger("UTIL", LOG_LEVEL_DEBUG, "create_remote_cba: %s", o2pt->to);
 		o2pt->op = OP_CREATE;
 		o2pt->ty = RT_CBA;
@@ -4736,6 +4958,19 @@ int create_remote_cba(char* poa, char** cbA_url)
 		cJSON_AddItemToObject(cba, "lnk", cJSON_CreateString("/" CSE_BASE_RI "/" CSE_BASE_NAME));
 		cJSON* srv = cJSON_Duplicate(cJSON_GetObjectItem(rt->cb->obj, "srv"), true);
 		cJSON_AddItemToObject(cba, "srv", srv);
+		// the cbA lives on the remote CSE: acpi must point back to the ACPs hosted here
+		cJSON* cb_acpi = NULL;
+		cJSON_ArrayForEach(cb_acpi, cJSON_GetObjectItem(rt->cb->obj, "acpi"))
+		{
+			char* sp = cJSON_IsString(cb_acpi) ? toSpRelative(cb_acpi->valuestring) : NULL;
+			if (!sp)
+				continue;
+			cJSON* acpi = cJSON_GetObjectItem(cba, "acpi");
+			if (!acpi)
+				acpi = cJSON_AddArrayToObject(cba, "acpi");
+			cJSON_AddItemToArray(acpi, cJSON_CreateString(sp));
+			free(sp);
+		}
 		char* cba_et = get_local_time(DEFAULT_EXPIRE_TIME);
 		cJSON_AddStringToObject(cba, "et", cba_et);
 		free(cba_et);
@@ -4743,16 +4978,30 @@ int create_remote_cba(char* poa, char** cbA_url)
 
 		o2pt->request_pc = root;
 		int crsc = forwarding_onem2m_resource(o2pt, csr);
-		if (crsc == RSC_CONFLICT)
-		{
-			// Already exists remotely; address it by its stable structured path.
-			logger("UTIL", LOG_LEVEL_DEBUG, "cbA already exists remotely, using structured address");
-			*cbA_url = strdup(structured_buf);
-		}
-		else if (crsc < 4000)
+		if (crsc < 4000)
 		{
 			// Newly created: store the address built from the ri the hosting CSE assigned.
 			*cbA_url = cba_url_from_response(poa, o2pt->response_pc);
+		}
+		else if (crsc == RSC_CONFLICT)
+		{
+			// Already exists remotely even though our local cache had nothing for
+			// this csi. We cannot guess its address (the remote assigns its own
+			// rn/ri), so discover it by the `lnk` value we just tried to create.
+			char* existing_ri = discover_ri_by_lnk(csr, target_cb, RT_CBA, "/" CSE_BASE_RI "/" CSE_BASE_NAME);
+			// # Todo: if request using structured lnk fails, should try to request using unstructured lnk
+			if (existing_ri)
+			{
+				char buf[1024] = { 0 };
+				snprintf(buf, sizeof(buf), "%s/%s", poa, existing_ri);
+				*cbA_url = strdup(buf);
+				free(existing_ri);
+				logger("UTIL", LOG_LEVEL_DEBUG, "cbA conflict; recovered via discovery: %s", *cbA_url);
+			}
+			else
+			{
+				logger("UTIL", LOG_LEVEL_ERROR, "cbA conflict but existing resource not found via discovery");
+			}
 		}
 		else
 		{
@@ -4781,18 +5030,213 @@ int create_remote_cba(char* poa, char** cbA_url)
 		at = cJSON_CreateArray();
 		cJSON_AddItemToObject(rt->cb->obj, "at", at);
 	}
-	if (stale_at_item)
-	{
-		cJSON_DetachItemViaPointer(at, stale_at_item);
-		cJSON_Delete(stale_at_item);
-	}
 	cJSON_AddItemToArray(at, cJSON_CreateString(*cbA_url));
 	db_update_resource(rt->cb->obj, CSE_BASE_RI, RT_CSE);
 	logger("UTIL", LOG_LEVEL_DEBUG, "cbA Created/ target: %s", *cbA_url);
 	return 0;
 }
 
-int handle_annc_create(RTNode* parent_rtnode, cJSON* resource_obj, cJSON* at_obj, cJSON* final_at)
+/**
+ * @brief UPDATE the announceTo of a neighbor-hosted <remoteCSE> (the one that
+ *        represents us). The neighbor treats it like any announceable resource
+ *        and (de)announces the <remoteCSE> to the listed CSEs.
+ * @param at_list full announceTo to set (an empty list is sent as null)
+ * @param resp_at out: duplicate of the `at` the neighbor answered with, or NULL
+ * @return response status code
+ */
+static int update_neighbor_csr_at(RTNode* nb, const char* csr_uri, cJSON* at_list, cJSON** resp_at)
+{
+	oneM2MPrimitive* o2pt = (oneM2MPrimitive*)calloc(1, sizeof(oneM2MPrimitive));
+	o2pt->fr = strdup("/" CSE_BASE_RI);
+	o2pt->to = strdup(csr_uri);
+	o2pt->op = OP_UPDATE;
+	o2pt->rqi = strdup("update-csr-at");
+	o2pt->rvi = CSE_RVI;
+
+	cJSON* root = cJSON_CreateObject();
+	cJSON* csr = cJSON_CreateObject();
+	cJSON_AddItemToObject(root, get_resource_key(RT_CSR), csr);
+	if (cJSON_GetArraySize(at_list) > 0)
+		cJSON_AddItemToObject(csr, "at", cJSON_Duplicate(at_list, true));
+	else
+		cJSON_AddItemToObject(csr, "at", cJSON_CreateNull());
+	o2pt->request_pc = root;
+
+	if (resp_at)
+		*resp_at = NULL;
+	int rsc = forwarding_onem2m_resource(o2pt, nb);
+	if (rsc < 4000 && resp_at && o2pt->response_pc)
+	{
+		cJSON* c = cJSON_GetObjectItem(o2pt->response_pc, get_resource_key(RT_CSR));
+		cJSON* a = c ? cJSON_GetObjectItem(c, "at") : NULL;
+		if (a && cJSON_IsArray(a))
+			*resp_at = cJSON_Duplicate(a, true);
+	}
+	free_o2pt(o2pt);
+	return rsc;
+}
+
+/**
+ * @brief R2 landing point (the R2 counterpart of create_remote_cba): find, or
+ *        make the neighbor create, the resource under which everything
+ *        announced to `target_csi` is placed. R2 has no <CSEBaseAnnc>, so:
+ *          1) target is directly connected (Registrar or Registree): reuse the
+ *             real <remoteCSE> that represents us on the target;
+ *          2) otherwise the target is reached through a neighbor (Registree if
+ *             the target is our descendant, else Registrar) that hosts a
+ *             <remoteCSE> representing us; if its announceTo already covers
+ *             the target (and that <remoteCSEAnnc> still exists), reuse it;
+ *          3) otherwise UPDATE that <remoteCSE>'s announceTo to add the target,
+ *             which makes the neighbor create the <remoteCSEAnnc>.
+ * @param target_csi csi of the CSE to announce to
+ * @param csrA_url pointer to store the "<csi>/<ri>" of the landing resource
+ * @return 0 if success, -1 if failed
+ */
+int create_remote_csra(char* target_csi, char** csrA_url)
+{
+	logger("UTIL", LOG_LEVEL_DEBUG, "create_remote_csra: %s", target_csi);
+	*csrA_url = NULL;
+
+	// Neighbor through which the target is reached, walking the registration graph:
+	// a Registree whose csi/dcse covers the target means the target is our
+	// descendant; otherwise the Registrar.
+	bool is_descendant = false;
+	RTNode* nb = NULL;
+	for (NodeList* l = rt->csr_list; l && !nb; l = l->next)
+	{
+		if (l->rtnode == rt->registrar_csr)
+			continue;
+		const char* csi = csr_csi(l->rtnode);
+		bool hit = csi && !strcmp(csi, target_csi);
+		cJSON* d = NULL;
+		cJSON_ArrayForEach(d, cJSON_GetObjectItem(l->rtnode->obj, "dcse"))
+		{
+			if (cJSON_IsString(d) && !strcmp(d->valuestring, target_csi))
+				hit = true;
+		}
+		if (hit)
+			nb = l->rtnode;
+	}
+	if (nb)
+		is_descendant = true;
+	else
+		nb = rt->registrar_csr;
+	const char* nb_csi = csr_csi(nb);
+	if (!nb || !nb_csi)
+	{
+		logger("UTIL", LOG_LEVEL_ERROR, "no neighbor CSE toward %s", target_csi);
+		return -1;
+	}
+	logger("UTIL", LOG_LEVEL_DEBUG, "landing toward %s via %s (%s)", target_csi, nb_csi,
+		   is_descendant ? "Registree: target is a descendant" : "Registrar");
+
+	const char* my_csi = "/" CSE_BASE_RI;
+	char nb_cb[512];
+	snprintf(nb_cb, sizeof(nb_cb), "%s/-", nb_csi);
+
+	// the <remoteCSE> hosted by the neighbor that represents us
+	cJSON* rcse = discover_resource_by_attr(nb, nb_cb, RT_CSR, "csi", my_csi, false); // no csi filter: not every CSE (tiny included) supports one
+	cJSON* ri_json = rcse ? cJSON_GetObjectItem(rcse, "ri") : NULL;
+	if (!ri_json || !cJSON_IsString(ri_json) || !ri_json->valuestring)
+	{
+		logger("UTIL", LOG_LEVEL_ERROR, "<remoteCSE> representing us not found on %s", nb_csi);
+		cJSON_Delete(rcse);
+		return -1;
+	}
+
+	char buf[1024];
+	// 1) directly connected: the <remoteCSE> itself is the landing point
+	if (!strcmp(nb_csi, target_csi))
+	{
+		snprintf(buf, sizeof(buf), "%s/%s", target_csi, ri_json->valuestring);
+		*csrA_url = strdup(buf);
+		cJSON_Delete(rcse);
+		return 0;
+	}
+
+	// 2) already self-announced toward the target?
+	cJSON* cur_at = cJSON_GetObjectItem(rcse, "at");
+	cJSON* e = NULL;
+	const char* hit = NULL;
+	cJSON_ArrayForEach(e, cur_at)
+	{
+		if (cJSON_IsString(e) && checkResourceCseID(e->valuestring, target_csi))
+		{
+			hit = e->valuestring;
+			break;
+		}
+	}
+	if (hit)
+	{
+		// the neighbor records it as announced; make sure it still exists
+		oneM2MPrimitive* vo = (oneM2MPrimitive*)calloc(1, sizeof(oneM2MPrimitive));
+		vo->fr = strdup(my_csi);
+		vo->to = strdup(hit);
+		vo->op = OP_RETRIEVE;
+		vo->rqi = strdup("verify-csra");
+		vo->rvi = CSE_RVI;
+		int vrsc = forwarding_onem2m_resource(vo, nb);
+		free_o2pt(vo);
+		if (vrsc < 4000)
+		{
+			*csrA_url = strdup(hit);
+			cJSON_Delete(rcse);
+			return 0;
+		}
+	}
+
+	// 3) announce the neighbor's <remoteCSE> to the target
+	char csr_uri[512];
+	snprintf(csr_uri, sizeof(csr_uri), "%s/%s", nb_csi, ri_json->valuestring);
+
+	cJSON* next_at = cJSON_CreateArray();
+	cJSON_ArrayForEach(e, cur_at)
+	{
+		if (cJSON_IsString(e) && e->valuestring && !(hit && !strcmp(e->valuestring, hit)))
+			cJSON_AddItemToArray(next_at, cJSON_CreateString(e->valuestring));
+	}
+
+	int result = -1;
+	cJSON* resp_at = NULL;
+	if (hit)
+	{
+		// stale record: let the neighbor drop it before announcing again
+		int drop_rsc = update_neighbor_csr_at(nb, csr_uri, next_at, NULL);
+		if (drop_rsc >= 4000)
+		{
+			logger("UTIL", LOG_LEVEL_ERROR, "dropping stale announcement toward %s failed (rsc %d)", target_csi, drop_rsc);
+			goto out;
+		}
+	}
+	cJSON_AddItemToArray(next_at, cJSON_CreateString(target_csi));
+	{
+		int rsc = update_neighbor_csr_at(nb, csr_uri, next_at, &resp_at);
+		const char* new_hit = NULL;
+		cJSON_ArrayForEach(e, resp_at)
+		{
+			if (rsc < 4000 && cJSON_IsString(e) && checkResourceCseID(e->valuestring, target_csi))
+			{
+				new_hit = e->valuestring;
+				break;
+			}
+		}
+		if (!new_hit)
+		{
+			logger("UTIL", LOG_LEVEL_ERROR, "self-announce toward %s via %s failed (rsc %d)", target_csi, nb_csi, rsc);
+			goto out;
+		}
+		*csrA_url = strdup(new_hit);
+		result = 0;
+	}
+
+out:
+	cJSON_Delete(resp_at);
+	cJSON_Delete(next_at);
+	cJSON_Delete(rcse);
+	return result;
+}
+
+int handle_annc_create(oneM2MPrimitive *o2pt, RTNode *parent_rtnode, cJSON *resource_obj, cJSON *at_obj, cJSON *final_at)
 {
 	if (!parent_rtnode)
 		return 1;
@@ -4804,7 +5248,7 @@ int handle_annc_create(RTNode* parent_rtnode, cJSON* resource_obj, cJSON* at_obj
 	char* at_str = NULL;
 	cJSON_ArrayForEach(at, cJSON_GetObjectItem(resource_obj, "at"))
 	{
-		at_str = create_remote_annc(parent_rtnode, resource_obj, at->valuestring);
+		at_str = create_remote_annc(o2pt, parent_rtnode, resource_obj, at->valuestring);
 		if (!at_str)
 		{
 			continue;
@@ -4815,7 +5259,7 @@ int handle_annc_create(RTNode* parent_rtnode, cJSON* resource_obj, cJSON* at_obj
 	return 0;
 }
 
-int handle_annc_update(RTNode* target_rtnode, cJSON* at_obj, cJSON* final_at)
+int handle_annc_update(oneM2MPrimitive *o2pt, RTNode *target_rtnode, cJSON *at_obj, cJSON *final_at)
 {
 	if (at_obj == NULL)
 		return 0;
@@ -4943,7 +5387,7 @@ int handle_annc_update(RTNode* target_rtnode, cJSON* at_obj, cJSON* final_at)
 		cJSON* pjson = NULL;
 		cJSON_ArrayForEach(pjson, register_at_list)
 		{
-			at_str = create_remote_annc(target_rtnode->parent, target_rtnode->obj, pjson->valuestring);
+			at_str = create_remote_annc(o2pt, target_rtnode->parent, target_rtnode->obj, pjson->valuestring);
 			if (!at_str)
 			{
 				continue;
@@ -4955,7 +5399,7 @@ int handle_annc_update(RTNode* target_rtnode, cJSON* at_obj, cJSON* final_at)
 	return 0;
 }
 
-void process_annc_at_update(RTNode *target_rtnode, cJSON *body)
+void process_annc_at_update(oneM2MPrimitive *o2pt, RTNode *target_rtnode, cJSON *body)
 {
 	cJSON *at = cJSON_GetObjectItem(body, "at");
 	if (!at)
@@ -4964,7 +5408,7 @@ void process_annc_at_update(RTNode *target_rtnode, cJSON *body)
 	if (cJSON_IsNull(at))
 	{
 		cJSON *kept = cJSON_CreateArray();
-		handle_annc_update(target_rtnode, at, kept);
+		handle_annc_update(o2pt, target_rtnode, at, kept);
 		if (cJSON_GetArraySize(kept) > 0)
 		{
 			cJSON_DeleteItemFromObject(body, "at");
@@ -4980,7 +5424,7 @@ void process_annc_at_update(RTNode *target_rtnode, cJSON *body)
 	}
 
 	cJSON *final_at = cJSON_CreateArray();
-	handle_annc_update(target_rtnode, at, final_at);
+	handle_annc_update(o2pt, target_rtnode, at, final_at);
 	cJSON_DeleteItemFromObject(body, "at");
 	if (cJSON_GetArraySize(final_at) > 0)
 	{
@@ -5020,7 +5464,7 @@ int deregister_remote_annc(RTNode* target_rtnode, cJSON* delete_at_list, cJSON* 
 			o2pt->ty = target_rtnode->ty + 10000;
 			o2pt->rqi = strdup("delete-annc");
 			o2pt->rvi = CSE_RVI;
-			forwarding_onem2m_resource(o2pt, find_csr_rtnode_by_uri(at->valuestring));
+			send_onem2m_request(o2pt, at->valuestring);
 			int rsc = o2pt->rsc;
 			free_o2pt(o2pt);
 
@@ -5150,7 +5594,68 @@ static bool str_in(const char *const *list, const char *n)
 }
 
 static bool annc_attr_is_ma(ResourceType ty, const char *n) { return str_in(annc_ma_fields(ty), n); }
-static bool annc_attr_is_oa(ResourceType ty, const char *n) { return str_in(annc_oa_fields(ty), n); }
+
+/**
+ * @brief Is `n` a specialization-specific attribute ([customAttribute], TS-0001 table
+ *        9.6.35-2) of the <flexContainer> specialization `cnd`? Those are OA, but their
+ *        names come from the specialization rather than from ANNC_ATTR_TABLE, so they
+ *        are looked up in the SDT definition the same way sdt_validate_fcnt() does.
+ * @param cnd containerDefinition of the resource, NULL if unknown
+ */
+static bool annc_attr_is_fcnt_custom(ResourceType ty, const char *cnd, const char *n)
+{
+	if ((ty != RT_FCNT && ty != RT_FCNTA) || !cnd || is_standard_fcnt_attribute(n))
+		return false;
+
+	SDTDef *def = sdt_find_by_cnd(cnd);
+	if (!def || !def->attributes)
+		return false;
+
+	cJSON *attr_def = NULL;
+	cJSON_ArrayForEach(attr_def, def->attributes)
+	{
+		cJSON *sname = cJSON_GetObjectItem(attr_def, "sname");
+		if (cJSON_IsString(sname) && sname->valuestring && !strcmp(sname->valuestring, n))
+			return true;
+	}
+	return false;
+}
+
+static bool annc_attr_is_oa(ResourceType ty, const char *cnd, const char *n)
+{
+	return str_in(annc_oa_fields(ty), n) || annc_attr_is_fcnt_custom(ty, cnd, n);
+}
+
+// containerDefinition of `obj`, or NULL: only a <flexContainer> has one
+static const char *resource_cnd(cJSON *obj)
+{
+	cJSON *cnd = cJSON_GetObjectItem(obj, "cnd");
+	return (cJSON_IsString(cnd) && cnd->valuestring) ? cnd->valuestring : NULL;
+}
+
+/**
+ * @brief Resource key of the announced variant of `obj`. A <flexContainer> announces
+ *        as "<specialization>Annc" (TS-0004 table 6.3.4.2.1-1, annex J), e.g.
+ *        "cod:tempe" -> "cod:tempeAnnc"; every other type uses the fixed short name
+ *        of its announced resource type.
+ * @param ty resource type of `obj` (original or announced variant)
+ * @param buf caller-provided buffer, used only for the <flexContainer> case
+ * @return key, either static or `buf`
+ */
+const char *get_annc_resource_key(cJSON *obj, ResourceType ty, char *buf, size_t buflen)
+{
+	ResourceType annc_ty = (ty > 10000) ? ty : ty + 10000;
+	if (annc_ty == RT_FCNTA)
+	{
+		const char *sn = get_fcnt_response_key(obj, RT_FCNT);
+		if (sn && strcmp(sn, get_resource_key(RT_FCNT)))
+		{
+			snprintf(buf, buflen, "%sAnnc", sn);
+			return buf;
+		}
+	}
+	return get_resource_key(annc_ty);
+}
 
 // Copy `name` from `src` to `dst` (deep, once) if present on `src`.
 static void annc_copy(cJSON *dst, cJSON *src, const char *name)
@@ -5158,6 +5663,39 @@ static void annc_copy(cJSON *dst, cJSON *src, const char *name)
 	cJSON *v;
 	if (!cJSON_GetObjectItem(dst, name) && (v = cJSON_GetObjectItem(src, name)))
 		cJSON_AddItemToObject(dst, name, cJSON_Duplicate(v, true));
+}
+
+static void addr_list_to_sp_relative(cJSON *list)
+{
+	cJSON *e;
+	cJSON_ArrayForEach(e, list)
+	{
+		// "all" is a keyword, not an address
+		if (!cJSON_IsString(e) || !e->valuestring || !strcmp(e->valuestring, "all"))
+			continue;
+		char *sp = toSpRelative(e->valuestring);
+		if (sp)
+		{
+			cJSON_SetValuestring(e, sp);
+			free(sp);
+		}
+	}
+}
+
+// The annc lives on the remote CSE, which resolves CSE-relative IDs against its
+// own tree: acpi must point back to the ACPs hosted here, and pv/pvs acor must
+// name originators relative to this CSE.
+static void annc_ids_to_sp_relative(cJSON *annc)
+{
+	addr_list_to_sp_relative(cJSON_GetObjectItem(annc, "acpi"));
+
+	const char *privs[] = { "pv", "pvs" };
+	for (int i = 0; i < 2; i++)
+	{
+		cJSON *acr;
+		cJSON_ArrayForEach(acr, cJSON_GetObjectItem(cJSON_GetObjectItem(annc, privs[i]), "acr"))
+			addr_list_to_sp_relative(cJSON_GetObjectItem(acr, "acor"));
+	}
 }
 
 int build_annc_attrs(cJSON *dst, cJSON *src, ResourceType ty)
@@ -5169,26 +5707,55 @@ int build_annc_attrs(cJSON *dst, cJSON *src, ResourceType ty)
 	cJSON *a;
 	cJSON_ArrayForEach(a, cJSON_GetObjectItem(src, "aa"))
 	{
-		if (cJSON_IsString(a) && a->valuestring && annc_attr_is_oa(ty, a->valuestring))
+		if (cJSON_IsString(a) && a->valuestring && annc_attr_is_oa(ty, resource_cnd(src), a->valuestring))
 			annc_copy(dst, src, a->valuestring);
 		// non-OA entries are silently ignored (already filtered by validate_aa)
 	}
+	annc_ids_to_sp_relative(dst);
 	return 0;
 }
 
-void validate_aa(oneM2MPrimitive *o2pt, cJSON *resource, ResourceType ty)
+// Whether `name` is an attribute of resource type `ty` at all (announceable or not).
+// A type missing from ATTRIBUTES is not checked (treated as known).
+static bool is_resource_attribute(ResourceType ty, const char *name)
+{
+	extern cJSON *ATTRIBUTES;
+	cJSON *attrs = cJSON_GetObjectItem(ATTRIBUTES, get_resource_key(ty));
+	if (!attrs)
+		return true;
+	return cJSON_GetObjectItem(attrs, name) || cJSON_GetObjectItem(cJSON_GetObjectItem(ATTRIBUTES, "general"), name);
+}
+
+/**
+ * @brief Filter `aa` down to the OA attributes of `resource`, rejecting names that are
+ *        not attributes of the type at all (TS-0001 10.2.13.7).
+ * @param stored on UPDATE, the stored resource: `resource` is then only the request
+ *        content, which for a <flexContainer> does not carry the `cnd` the
+ *        specialization attributes are looked up by. NULL on CREATE.
+ */
+int validate_aa(oneM2MPrimitive *o2pt, cJSON *resource, ResourceType ty, cJSON *stored)
 {
 	cJSON *aa = cJSON_GetObjectItem(resource, "aa");
 	if (!aa || cJSON_IsNull(aa))
-		return;
+		return RSC_OK;
+
+	const char *cnd = resource_cnd(resource);
+	if (!cnd && stored)
+		cnd = resource_cnd(stored);
 
 	cJSON *kept = cJSON_CreateArray();
 	cJSON *e = NULL;
 	cJSON_ArrayForEach(e, aa)   // no-op if `aa` is not an array
 	{
-		if (cJSON_IsString(e) && e->valuestring && annc_attr_is_oa(ty, e->valuestring))
+		if (!cJSON_IsString(e) || !e->valuestring ||
+			!(annc_attr_is_oa(ty, cnd, e->valuestring) || is_resource_attribute(ty, e->valuestring)))
+		{
+			cJSON_Delete(kept);
+			return handle_error(o2pt, RSC_BAD_REQUEST, "attribute `aa` is invalid");
+		}
+		if (annc_attr_is_oa(ty, cnd, e->valuestring))
 			cJSON_AddItemToArray(kept, cJSON_CreateString(e->valuestring));
-		// NA / MA / unknown / non-string -> silently dropped
+		// existing but NA / MA attributes -> silently dropped
 	}
 
 	if (cJSON_GetArraySize(kept) > 0)
@@ -5207,6 +5774,7 @@ void validate_aa(oneM2MPrimitive *o2pt, cJSON *resource, ResourceType ty)
 			// CREATE: just don't store `aa` at all (no `aa: null` in the response)
 			cJSON_DeleteItemFromObject(resource, "aa");
 	}
+	return RSC_OK;
 }
 
 void announce_to_annc(oneM2MPrimitive *o2pt, RTNode *target_rtnode, cJSON *prev_aa, cJSON *upd_body)
@@ -5227,6 +5795,12 @@ void announce_to_annc(oneM2MPrimitive *o2pt, RTNode *target_rtnode, cJSON *prev_
 
 	cJSON *resource = cJSON_CreateObject();
 
+	// announcementSyncType (ast) is an R4 attribute: never propagate it below R4
+	bool annc_ast = false;
+#if CSE_RVI >= RVI_4
+	annc_ast = (o2pt->rvi >= RVI_4);
+#endif
+
 	// (1) Mandatory-Announced attributes changed by this UPDATE -> new value.
 	// `upd_body` is the update request content captured before the resource
 	// handler consumed it.
@@ -5234,6 +5808,7 @@ void announce_to_annc(oneM2MPrimitive *o2pt, RTNode *target_rtnode, cJSON *prev_
 	{
 		if (!it->string) continue;
 		if (!annc_attr_is_ma(ty, it->string)) continue;
+		if (!annc_ast && !strcmp(it->string, "ast")) continue;
 		if ((v = cJSON_GetObjectItem(src, it->string)))
 			cJSON_AddItemToObject(resource, it->string, cJSON_Duplicate(v, true));
 		else if (cJSON_IsNull(it))
@@ -5245,7 +5820,7 @@ void announce_to_annc(oneM2MPrimitive *o2pt, RTNode *target_rtnode, cJSON *prev_
 	cJSON_ArrayForEach(it, new_aa)
 	{
 		if (!cJSON_IsString(it) || !it->valuestring) continue;
-		if (!annc_attr_is_oa(ty, it->valuestring)) continue;
+		if (!annc_attr_is_oa(ty, resource_cnd(src), it->valuestring)) continue;
 		if (cJSON_GetObjectItem(resource, it->valuestring)) continue;
 		if ((v = cJSON_GetObjectItem(src, it->valuestring)))
 			cJSON_AddItemToObject(resource, it->valuestring, cJSON_Duplicate(v, true));
@@ -5262,6 +5837,8 @@ void announce_to_annc(oneM2MPrimitive *o2pt, RTNode *target_rtnode, cJSON *prev_
 		cJSON_AddItemToObject(resource, it->valuestring, cJSON_CreateNull());
 	}
 
+	annc_ids_to_sp_relative(resource);
+
 	if (cJSON_GetArraySize(resource) == 0)
 	{
 		logger("UTIL", LOG_LEVEL_DEBUG, "announce_to_annc: nothing to propagate");
@@ -5270,7 +5847,8 @@ void announce_to_annc(oneM2MPrimitive *o2pt, RTNode *target_rtnode, cJSON *prev_
 	}
 
 	cJSON *root = cJSON_CreateObject();
-	cJSON_AddItemToObject(root, get_resource_key(ty + 10000), resource);
+	char annc_key[128];
+	cJSON_AddItemToObject(root, get_annc_resource_key(src, ty, annc_key, sizeof(annc_key)), resource);
 
 	char *come_from = strdup(o2pt->fr ? o2pt->fr : "");
 	oneM2MPrimitive *req = (oneM2MPrimitive *)calloc(1, sizeof(oneM2MPrimitive));
@@ -5293,7 +5871,7 @@ void announce_to_annc(oneM2MPrimitive *o2pt, RTNode *target_rtnode, cJSON *prev_
 		}
 		logger("UTIL", LOG_LEVEL_INFO, "announce update -> %s", at->valuestring);
 		req->to = strdup(at->valuestring);
-		forwarding_onem2m_resource(req, find_csr_rtnode_by_uri(at->valuestring));
+		send_onem2m_request(req, at->valuestring);
 		free(req->to);
 		req->to = NULL;
 	}
@@ -5517,7 +6095,8 @@ bool isValidChildType(ResourceType parent, ResourceType child)
 		if (child == RT_ACP || child == RT_AE || child == RT_CNT || child == RT_GRP || child == RT_SUB ||
 			child == RT_CSR || child == RT_NOD || child == RT_MGMTOBJ || child == RT_CBA || child == RT_FCNT ||
 			// announced resources may be created directly under <CSEBase> (TS-0001 §9.6.3)
-			child == RT_AEA || child == RT_CNTA || child == RT_GRPA || child == RT_ACPA || child == RT_TSA || child == RT_FCNTA)
+			child == RT_AEA || child == RT_CNTA || child == RT_GRPA || child == RT_ACPA || child == RT_TSA || child == RT_FCNTA ||
+			child == RT_CSRA)
 			return true;
 		break;
 	case RT_GRP:
@@ -5526,7 +6105,8 @@ bool isValidChildType(ResourceType parent, ResourceType child)
 		break;
 	case RT_CSR:
 		if (child == RT_CNT || child == RT_CNTA || child == RT_FCNT || child == RT_GRP || child == RT_GRPA || child == RT_ACP ||
-			child == RT_ACPA || child == RT_AE || child == RT_SUB || child == RT_AEA)
+			child == RT_ACPA || child == RT_AE || child == RT_SUB || child == RT_AEA ||
+			child == RT_TS || child == RT_TSA || child == RT_FCNTA)
 			return true;
 		break;
 	case RT_SUB:
@@ -5550,6 +6130,13 @@ bool isValidChildType(ResourceType parent, ResourceType child)
 			return true;
 		break;
 	case RT_CBA:
+		if (child == RT_SUB || child == RT_AEA || child == RT_CNTA || child == RT_GRPA ||
+			child == RT_ACPA || child == RT_TSA || child == RT_FCNTA ||
+			// non-announced children are also tolerated (legacy)
+			child == RT_CNT || child == RT_GRP || child == RT_ACP)
+			return true;
+		break;
+	case RT_CSRA:
 		if (child == RT_SUB || child == RT_AEA || child == RT_CNTA || child == RT_GRPA ||
 			child == RT_ACPA || child == RT_TSA || child == RT_FCNTA ||
 			// non-announced children are also tolerated (legacy)
@@ -5605,7 +6192,7 @@ bool is_standard_fcnt_attribute(const char *attrName)
 	};
 
 	const char *fcnt_attrs[] = {
-		"cnd", "or", "oref", "nl", "st", "cs", "_sn",
+		"cnd", "or", "oref", "nl", "st", "cs", "_sn", "lnk",
 		"fcied", "mni", "mbs", "mia", "cni", "cbs", "daci", "ast",
 		"custom_attrs", "org", NULL
 	};
@@ -5704,7 +6291,7 @@ int validate_custom_attributes(const char *shortname, cJSON *customAttrs, const 
 	return RSC_OK;
 }
 
-int validate_fcnt(oneM2MPrimitive *o2pt, cJSON *fcnt, Operation op)
+int validate_fcnt(oneM2MPrimitive *o2pt, cJSON *fcnt, Operation op, cJSON *stored)
 {
 	cJSON *pjson = NULL;
 	if (!fcnt)
@@ -5818,9 +6405,8 @@ int validate_fcnt(oneM2MPrimitive *o2pt, cJSON *fcnt, Operation op)
 		}
 	}
 
-#if CSE_RVI >= RVI_3
-	validate_aa(o2pt, fcnt, RT_FCNT);
-#endif
+	if (validate_aa(o2pt, fcnt, RT_FCNT, stored) != RSC_OK)
+		return o2pt->rsc;
 
 	return RSC_OK;
 }

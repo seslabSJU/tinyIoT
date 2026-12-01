@@ -125,7 +125,7 @@ static const table_def_t table_definitions[] = {
      "CREATE TABLE IF NOT EXISTS csr ( id INTEGER, "
      "cst INT, poa VARCHAR(200), cb VARCHAR(200), csi VARCHAR(200), mei VARCHAR(45), "
      "tri VARCHAR(45), rr INT, nl VARCHAR(45), srv VARCHAR(45), dcse VARCHAR(200), csz VARCHAR(100), "
-     "spi VARCHAR(45), "
+     "spi VARCHAR(45), at VARCHAR(200), aa VARCHAR(100), "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
     {"ae", 
@@ -175,6 +175,12 @@ static const table_def_t table_definitions[] = {
      "at VARCHAR(200), aa VARCHAR(100), ast INT, "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
+    {"csrA",
+     "CREATE TABLE IF NOT EXISTS csrA ( id INTEGER, "
+     "cst INT, lnk VARCHAR(100), poa VARCHAR(200), cb VARCHAR(200), csi VARCHAR(200), mei VARCHAR(45), "
+     "tri VARCHAR(45), rr INT, nl VARCHAR(45), csz VARCHAR(100), srv VARCHAR(45), dcse VARCHAR(200), ast INT, "
+     "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
+    },
     {"aeA", 
      "CREATE TABLE IF NOT EXISTS aeA ( id INTEGER, "
      "api VARCHAR(45), lnk VARCHAR(100), aei VARCHAR(200), rr INT, poa VARCHAR(255), apn VARCHAR(100), srv VARCHAR(45), at VARCHAR(200), aa VARCHAR(100), ast INT, "
@@ -193,6 +199,13 @@ static const table_def_t table_definitions[] = {
     {"cinA",
      "CREATE TABLE IF NOT EXISTS cinA ( id INTEGER, "
      "lnk VARCHAR(100), cs INT, cr VARCHAR(45), cnf VARCHAR(45), st VARCHAR(45), con TEXT, ast INT, "
+     "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
+    },
+    {"fcntA",
+     "CREATE TABLE IF NOT EXISTS fcntA ( id INTEGER, "
+     "lnk VARCHAR(100), cnd VARCHAR(255), oref VARCHAR(100), nl VARCHAR(45), cr VARCHAR(45), ast INT, "
+     "st INT, cs INT, fcied INT, mni INT, mbs INT, mia INT, cni INT, cbs INT, "
+     "custom_attrs TEXT, loc TEXT, daci VARCHAR(200), "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
     {"tsA",
@@ -382,11 +395,17 @@ char *get_table_name(ResourceType ty)
     case RT_CBA:
         tableName = "cbA";
         break;
+    case RT_CSRA:
+        tableName = "csrA";
+        break;
     case RT_CNTA:
         tableName = "cntA";
         break;
     case RT_GRPA:
         tableName = "grpA";
+        break;
+    case RT_FCNTA:
+        tableName = "fcntA";
         break;
     case RT_TSA:
         tableName = "tsA";
@@ -484,7 +503,7 @@ cJSON *db_get_resource_by_uri(char *uri, ResourceType ty)
     free(sql);
 
     // For FlexContainer/FlexContainerInstance, merge custom_attrs into the main resource object
-    if (ty == RT_FCNT || ty == RT_FCIN) {
+    if (ty == RT_FCNT || ty == RT_FCIN || ty == RT_FCNTA) {
         cJSON *custom_attrs = cJSON_GetObjectItem(resource, "custom_attrs");
         if (custom_attrs && cJSON_IsObject(custom_attrs)) {
             cJSON *item = NULL;
@@ -579,7 +598,7 @@ cJSON *db_get_resource(char *ri, ResourceType ty)
     free(sql);
 
     // For FlexContainer/FlexContainerInstance, merge custom_attrs into the main resource object
-    if (ty == RT_FCNT || ty == RT_FCIN) {
+    if (ty == RT_FCNT || ty == RT_FCIN || ty == RT_FCNTA) {
         cJSON *custom_attrs = cJSON_GetObjectItem(resource, "custom_attrs");
         if (custom_attrs && cJSON_IsObject(custom_attrs)) {
             cJSON *item = NULL;
@@ -1169,7 +1188,7 @@ RTNode *db_get_all_resource_as_rtnode()
         cJSON_DeleteItemFromObject(json, "id");
 
         // FCNT: custom_attrs를 top-level로 병합 후 제거 (db_get_resource와 동일)
-        if (ty == RT_FCNT) {
+        if (ty == RT_FCNT || ty == RT_FCNTA) {
             cJSON *custom_attrs = cJSON_GetObjectItem(json, "custom_attrs");
             if (custom_attrs && cJSON_IsObject(custom_attrs)) {
                 cJSON *item = NULL;
@@ -2301,6 +2320,27 @@ int db_store_fcnt_custom_attributes(const char *ri, cJSON *customAttrs)
         return 0;
     }
 
+    const char *sql_fcnta = "UPDATE fcntA SET custom_attrs=? WHERE id=(SELECT id FROM general WHERE ri=?)";
+    rc = sqlite3_prepare_v2(db, sql_fcnta, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        logger("DB", LOG_LEVEL_ERROR, "Failed to prepare store FCNTA custom attributes: %d", rc);
+        free(json_str);
+        return 0;
+    }
+    sqlite3_bind_text(stmt, 1, json_str, -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 2, ri, -1, SQLITE_STATIC);
+
+    logger("DB", LOG_LEVEL_DEBUG, "db_store_fcnt_custom_attributes (FCNTA): ri=%s", ri);
+
+    rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    free(json_str);
+
+    if (rc != SQLITE_DONE) {
+        logger("DB", LOG_LEVEL_ERROR, "Failed to store FCNTA custom attributes: %d", rc);
+        return 0;
+    }
+
     return 1;
 }
 
@@ -2315,9 +2355,10 @@ cJSON *db_get_fcnt_custom_attributes(const char *ri)
         return NULL;
     }
 
-    const char *sql = "SELECT COALESCE(fcnt.custom_attrs, fcin.custom_attrs) AS custom_attrs "
+    const char *sql = "SELECT COALESCE(fcnt.custom_attrs, fcin.custom_attrs, fcntA.custom_attrs) AS custom_attrs "
         "FROM general LEFT JOIN fcnt ON general.id = fcnt.id "
-        "LEFT JOIN fcin ON general.id = fcin.id WHERE general.ri = ?";
+        "LEFT JOIN fcin ON general.id = fcin.id "
+        "LEFT JOIN fcntA ON general.id = fcntA.id WHERE general.ri = ?";
 
     logger("DB", LOG_LEVEL_DEBUG, "db_get_fcnt_custom_attributes: ri=%s", ri);
 
