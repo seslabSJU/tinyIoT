@@ -190,11 +190,41 @@ static void uri_unescape(char *uri)
     *dst = '\0';
 }
 
+/**
+ * @brief Monotonic milliseconds, for bounding how long one message may take.
+ */
+static long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+}
+
+/**
+ * @brief Receive until @p want bytes are in @p dst, the peer stops, or time runs out.
+ *
+ * A single recv() returns whatever one TCP segment carried, so a request split
+ * across segments has to be reassembled here. @p deadline bounds the whole
+ * message so a peer dribbling bytes cannot hold the thread indefinitely.
+ *
+ * @return bytes in @p dst.
+ */
+static size_t recv_until(int fd, char *dst, size_t have, size_t want, long deadline)
+{
+    while (have < want && now_ms() < deadline)
+    {
+        ssize_t n = recv(fd, dst + have, want - have, 0);
+        if (n <= 0)
+            break;
+        have += (size_t)n;
+    }
+    return have;
+}
+
 // client connection
 void respond(int slot)
 {
     HTTPRequest *req = calloc(1, sizeof(HTTPRequest));
-    int rcvd;
     char buffer[BUF_SIZE] = {0};
     buf[slot] = malloc(BUF_SIZE * sizeof(char));
 
@@ -207,43 +237,75 @@ void respond(int slot)
         return;
     }
 
-    // leave room for the terminator written below
-    rcvd = recv(clients[slot], buf[slot], BUF_SIZE - 1, 0);
+    long deadline = now_ms() + SOCKET_TIMEOUT * 1000L;
+    size_t total = 0;
+    char *hdr_end = NULL;
 
-    if (rcvd < 0)
-    { // receive error
-        logger("HTTP", LOG_LEVEL_ERROR, "recv() error");
+    // read until the header block is complete; it may span several segments
+    while (total < BUF_SIZE - 1 && now_ms() < deadline)
+    {
+        ssize_t n = recv(clients[slot], buf[slot] + total, BUF_SIZE - 1 - total, 0);
+        if (n <= 0)
+            break;
+        total += (size_t)n;
+        buf[slot][total] = '\0';
+        if ((hdr_end = strstr(buf[slot], "\r\n\r\n")))
+            break;
     }
-    else if (rcvd == 0)
-    { // receive socket closed
+
+    if (total == 0)
+    {
         logger("HTTP", LOG_LEVEL_ERROR, "Client disconnected unexpectedly");
+        goto cleanup;
     }
-    else
-    { // message received
-        buf[slot][rcvd] = '\0';
-        logger("HTTP", LOG_LEVEL_DEBUG, "\n\n%s\n", buf[slot]);
-        memcpy(buffer, buf[slot], rcvd);
-        buffer[rcvd] = '\0';
 
-        if (parse_http_request(req, buffer, (size_t)rcvd))
+    buf[slot][total] = '\0';
+    logger("HTTP", LOG_LEVEL_DEBUG, "\n\n%s\n", buf[slot]);
+    memcpy(buffer, buf[slot], total);
+    buffer[total] = '\0';
+
+    // parse_http_request tokenises its argument, so hand it the copy
+    if (!parse_http_request(req, buffer, total))
+        goto cleanup;
+
+    if (req->payload_size > MAX_PAYLOAD_SIZE)
+    {
+        logger("HTTP", LOG_LEVEL_ERROR, "Content-Length %d exceeds limit", req->payload_size);
+        goto cleanup;
+    }
+
+    if (req->payload_size > 0 && hdr_end)
+    {
+        // the body may be partly here already and partly still on the wire
+        size_t want = (size_t)req->payload_size;
+        size_t have = total - (size_t)(hdr_end + 4 - buf[slot]);
+        if (have > want)
+            have = want;
+
+        char *body = calloc(want + 1, sizeof(char));
+        if (!body)
         {
-            if (req->payload_size > 0 && ((req->payload == NULL) || strlen(req->payload) == 0))
-            { // if there is payload but it is not in the buffer
-                if (req->payload != NULL)
-                    free(req->payload);
-                req->payload = (char *)calloc(MAX_PAYLOAD_SIZE, sizeof(char));
-                recv(clients[slot], req->payload, MAX_PAYLOAD_SIZE, 0); // receive payload
-            }
-
-            if (req->payload)
-                normalize_payload(req->payload);
-
-            // call router
-            handle_http_request(req, slot);
+            logger("HTTP", LOG_LEVEL_ERROR, "out of memory");
+            goto cleanup;
         }
+        memcpy(body, hdr_end + 4, have);
+        have = recv_until(clients[slot], body, have, want, deadline);
+        body[have] = '\0';
+
+        if (have < want)
+            logger("HTTP", LOG_LEVEL_ERROR, "payload truncated: %zu of %zu bytes", have, want);
+
+        free(req->payload);
+        req->payload = body;
     }
 
-    // single cleanup path: every exit above falls through to here
+    if (req->payload)
+        normalize_payload(req->payload);
+
+    // call router
+    handle_http_request(req, slot);
+
+cleanup:
     free(buf[slot]);
     buf[slot] = NULL;
     free_HTTPRequest(req);
