@@ -551,9 +551,14 @@ void set_header(char *key, char *value, char *response_headers, size_t cap)
 
 void normalize_payload(char *body)
 {
-    int index = 0;
+    if (!body)
+        return;
 
-    for (int i = 0; i < strlen(body); i++)
+    // strlen() in the loop condition made this quadratic: 55ms for a 64KB body
+    size_t len = strlen(body);
+    size_t index = 0;
+
+    for (size_t i = 0; i < len; i++)
     {
         if (is_json_valid_char(body[i]))
         {
