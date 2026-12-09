@@ -167,6 +167,8 @@ static ssize_t cmdline_read_key(char *arg, unsigned char **buf, size_t maxlen)
 int main(int argc, char **argv)
 {
 	signal(SIGINT, stop_server);
+	// a peer closing the connection mid-write must fail the write, not kill the process
+	signal(SIGPIPE, SIG_IGN);
 	logger_init();
 
 #if MONO_THREAD == 0

@@ -1615,7 +1615,9 @@ int notify_onem2m_resource(oneM2MPrimitive *o2pt, RTNode *target_rtnode)
 static int sub_has_net(cJSON *subContainer, int event_net);
 int notify_via_sub(oneM2MPrimitive *o2pt, RTNode *target_rtnode)
 {
-	logger("O2M", LOG_LEVEL_DEBUG, "Target OBJ = %s", target_rtnode && target_rtnode->obj ? cJSON_PrintUnformatted(target_rtnode->obj) : "(null)");
+	char *tobj_dbg = (target_rtnode && target_rtnode->obj) ? cJSON_PrintUnformatted(target_rtnode->obj) : NULL;
+	logger("O2M", LOG_LEVEL_DEBUG, "Target OBJ = %s", tobj_dbg ? tobj_dbg : "(null)");
+	free(tobj_dbg);
 	logger("O2M", LOG_LEVEL_DEBUG, "Notify via SUB [%s]", target_rtnode->uri);
 	cJSON *pjson = NULL;
 	NodeList *del = NULL;
@@ -1689,7 +1691,9 @@ int notify_via_sub(oneM2MPrimitive *o2pt, RTNode *target_rtnode)
 
 	while (node)
 	{
-		logger("O2M", LOG_LEVEL_DEBUG, "SUB OBJ = %s", node->rtnode && node->rtnode->obj ? cJSON_PrintUnformatted(node->rtnode->obj) : "(null)");
+		char *sobj_dbg = (node->rtnode && node->rtnode->obj) ? cJSON_PrintUnformatted(node->rtnode->obj) : NULL;
+		logger("O2M", LOG_LEVEL_DEBUG, "SUB OBJ = %s", sobj_dbg ? sobj_dbg : "(null)");
+		free(sobj_dbg);
 		if (!isAptEnc(o2pt, target_rtnode, node->rtnode))
 		{
 			logger("O2M", LOG_LEVEL_DEBUG, "skip notification");
@@ -1758,7 +1762,9 @@ int notify_via_sub(oneM2MPrimitive *o2pt, RTNode *target_rtnode)
 			{
 				if (pjson->valueint == net)
 				{
-					logger("O2M", LOG_LEVEL_DEBUG, "notify to nu \n%s", cJSON_Print(noti_cjson));
+					char *noti_dbg = cJSON_Print(noti_cjson);
+		logger("O2M", LOG_LEVEL_DEBUG, "notify to nu \n%s", noti_dbg ? noti_dbg : "(null)");
+		free(noti_dbg);
 					logger("O2M", LOG_LEVEL_DEBUG, "o2pt->response_pc: %p", o2pt->response_pc);
 					notify_to_nu(node->rtnode, noti_cjson, net);
 					if (exc)
