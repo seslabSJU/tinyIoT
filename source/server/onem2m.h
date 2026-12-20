@@ -129,6 +129,10 @@ int update_fcnt(oneM2MPrimitive *o2pt, RTNode *target_rtnode);
 int update_fcin(oneM2MPrimitive *o2pt, RTNode *target_rtnode);
 int update_nod(oneM2MPrimitive *o2pt, RTNode *target_rtnode);
 
+void link_ae_to_nod(const char *nl, const char *ae_ri);
+void unlink_ae_from_nod(const char *nl, const char *ae_ri);
+void unlink_nod_from_aes(RTNode *nod_rtnode);
+
 void init_cse(cJSON *cse);
 void init_acp(cJSON *acp);
 void init_csr(cJSON *csr);

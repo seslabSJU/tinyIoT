@@ -497,6 +497,15 @@ int delete_process(oneM2MPrimitive *o2pt, RTNode *rtnode)
 	case RT_ACP:
 		break;
 	case RT_AE:
+		pjson = cJSON_GetObjectItem(rtnode->obj, "nl");
+		if (cJSON_IsString(pjson))
+		{
+			unlink_ae_from_nod(pjson->valuestring, get_ri_rtnode(rtnode));
+		}
+		pjson = NULL;
+		break;
+	case RT_NOD:
+		unlink_nod_from_aes(rtnode);
 		break;
 	case RT_CNT:
 		break;

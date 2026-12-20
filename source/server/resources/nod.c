@@ -216,3 +216,159 @@ int update_nod(oneM2MPrimitive *o2pt, RTNode *target_rtnode)
     o2pt->rsc = RSC_UPDATED;
     return RSC_UPDATED;
 }
+
+static RTNode *find_linked_rtnode(const char *id, ResourceType ty)
+{
+    if (!id || id[0] == '\0')
+    {
+        return NULL;
+    }
+
+    char *addr = strdup(id);
+    RTNode *rtnode = find_rtnode(addr);
+    free(addr);
+
+    if (!rtnode)
+    {
+        return NULL;
+    }
+    if (rtnode->ty == ty && rtnode->obj)
+    {
+        return rtnode;
+    }
+
+    bool detached = rtnode->parent && rtnode->parent->child != rtnode && !rtnode->sibling_left;
+    if ((rtnode->ty == RT_CIN && rtnode->rn && strcmp(rtnode->rn, "la")) ||
+        ((rtnode->ty == RT_FCIN || rtnode->ty == RT_TSI) && detached))
+    {
+        free_rtnode(rtnode);
+    }
+    return NULL;
+}
+
+static RTNode *find_nod_rtnode(const char *nl)
+{
+    return find_linked_rtnode(nl, RT_NOD);
+}
+
+static void store_nod_hael(RTNode *nod_rtnode)
+{
+    cJSON *update = cJSON_CreateObject();
+    cJSON *hael = cJSON_GetObjectItem(nod_rtnode->obj, "hael");
+
+    cJSON_AddItemToObject(update, "hael", hael ? cJSON_Duplicate(hael, true) : cJSON_CreateNull());
+    db_update_resource(update, get_ri_rtnode(nod_rtnode), RT_NOD);
+    cJSON_Delete(update);
+}
+
+static int find_hael_index(cJSON *hael, const char *ae_ri)
+{
+    cJSON *item = NULL;
+    int idx = 0;
+
+    cJSON_ArrayForEach(item, hael)
+    {
+        if (cJSON_IsString(item) && strcmp(item->valuestring, ae_ri) == 0)
+        {
+            return idx;
+        }
+        idx++;
+    }
+    return -1;
+}
+
+void link_ae_to_nod(const char *nl, const char *ae_ri)
+{
+    RTNode *nod_rtnode = find_nod_rtnode(nl);
+    if (!nod_rtnode || !ae_ri)
+    {
+        return;
+    }
+
+    cJSON *hael = cJSON_GetObjectItem(nod_rtnode->obj, "hael");
+    if (hael && !cJSON_IsArray(hael))
+    {
+        return;
+    }
+    if (!hael)
+    {
+        hael = cJSON_CreateArray();
+        cJSON_AddItemToObject(nod_rtnode->obj, "hael", hael);
+    }
+    else if (find_hael_index(hael, ae_ri) >= 0)
+    {
+        return;
+    }
+
+    cJSON_AddItemToArray(hael, cJSON_CreateString(ae_ri));
+    store_nod_hael(nod_rtnode);
+}
+
+void unlink_ae_from_nod(const char *nl, const char *ae_ri)
+{
+    RTNode *nod_rtnode = find_nod_rtnode(nl);
+    if (!nod_rtnode || !ae_ri)
+    {
+        return;
+    }
+
+    cJSON *hael = cJSON_GetObjectItem(nod_rtnode->obj, "hael");
+    if (!cJSON_IsArray(hael))
+    {
+        return;
+    }
+
+    int idx = find_hael_index(hael, ae_ri);
+    if (idx < 0)
+    {
+        return;
+    }
+
+    cJSON_DeleteItemFromArray(hael, idx);
+    if (cJSON_GetArraySize(hael) == 0)
+    {
+        cJSON_DeleteItemFromObject(nod_rtnode->obj, "hael");
+    }
+    store_nod_hael(nod_rtnode);
+}
+
+void unlink_nod_from_aes(RTNode *nod_rtnode)
+{
+    if (!nod_rtnode || !nod_rtnode->obj)
+    {
+        return;
+    }
+
+    cJSON *hael = cJSON_GetObjectItem(nod_rtnode->obj, "hael");
+    cJSON *item = NULL;
+    if (!cJSON_IsArray(hael))
+    {
+        return;
+    }
+
+    cJSON_ArrayForEach(item, hael)
+    {
+        if (!cJSON_IsString(item))
+        {
+            continue;
+        }
+
+        RTNode *ae_rtnode = find_linked_rtnode(item->valuestring, RT_AE);
+        if (!ae_rtnode)
+        {
+            continue;
+        }
+
+        cJSON *nl = cJSON_GetObjectItem(ae_rtnode->obj, "nl");
+        if (!cJSON_IsString(nl) || find_nod_rtnode(nl->valuestring) != nod_rtnode)
+        {
+            continue;
+        }
+
+        cJSON *update = cJSON_CreateObject();
+        cJSON_AddItemToObject(update, "nl", cJSON_CreateNull());
+        cJSON_DeleteItemFromObject(ae_rtnode->obj, "nl");
+        db_update_resource(update, get_ri_rtnode(ae_rtnode), RT_AE);
+        cJSON_Delete(update);
+    }
+}

@@ -108,6 +108,12 @@ int create_ae(oneM2MPrimitive *o2pt, RTNode *parent_rtnode)
     RTNode *child_rtnode = create_rtnode(ae, RT_AE);
     add_child_resource_tree(parent_rtnode, child_rtnode);
 
+    cJSON *nl = cJSON_GetObjectItem(ae, "nl");
+    if (cJSON_IsString(nl))
+    {
+        link_ae_to_nod(nl->valuestring, get_ri_rtnode(child_rtnode));
+    }
+
     make_response_body(o2pt, child_rtnode);
 
     cJSON_DetachItemFromObject(root, "m2m:ae");
@@ -149,6 +155,14 @@ int update_ae(oneM2MPrimitive *o2pt, RTNode *target_rtnode)
     process_annc_at_update(o2pt, target_rtnode, m2m_ae);
     cJSON_AddItemToObject(m2m_ae, "lt", cJSON_CreateString(get_local_time(0)));
 
+    bool nl_requested = cJSON_GetObjectItem(m2m_ae, "nl") != NULL;
+    char *old_nl = NULL;
+    if (nl_requested && cJSON_IsString(pjson = cJSON_GetObjectItem(target_rtnode->obj, "nl")))
+    {
+        old_nl = strdup(pjson->valuestring);
+    }
+    pjson = NULL;
+
     // merge update resource
     update_resource(target_rtnode->obj, m2m_ae);
 
@@ -161,6 +175,24 @@ int update_ae(oneM2MPrimitive *o2pt, RTNode *target_rtnode)
     }
 
     result = db_update_resource(m2m_ae, cJSON_GetObjectItem(target_rtnode->obj, "ri")->valuestring, RT_AE);
+
+    if (nl_requested)
+    {
+        cJSON *cur_nl = cJSON_GetObjectItem(target_rtnode->obj, "nl");
+        const char *new_nl = cJSON_IsString(cur_nl) ? cur_nl->valuestring : NULL;
+        if ((old_nl == NULL) != (new_nl == NULL) || (old_nl && strcmp(old_nl, new_nl) != 0))
+        {
+            if (old_nl)
+            {
+                unlink_ae_from_nod(old_nl, get_ri_rtnode(target_rtnode));
+            }
+            if (new_nl)
+            {
+                link_ae_to_nod(new_nl, get_ri_rtnode(target_rtnode));
+            }
+        }
+    }
+    free(old_nl);
     for (int i = 0; i < updateAttrCnt; i++)
     {
         cJSON_DeleteItemFromArray(m2m_ae, 0);

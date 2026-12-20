@@ -130,7 +130,7 @@ static const table_def_t table_definitions[] = {
     },
     {"ae", 
      "CREATE TABLE IF NOT EXISTS ae ( id INTEGER, "
-     "api VARCHAR(45), aei VARCHAR(200), rr INT, poa VARCHAR(255), apn VARCHAR(100), srv VARCHAR(45), at VARCHAR(200), aa VARCHAR(100), ast INT, "
+     "api VARCHAR(45), aei VARCHAR(200), rr INT, poa VARCHAR(255), apn VARCHAR(100), nl VARCHAR(255), srv VARCHAR(45), at VARCHAR(200), aa VARCHAR(100), ast INT, "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
     {"cnt", 
@@ -183,7 +183,7 @@ static const table_def_t table_definitions[] = {
     },
     {"aeA", 
      "CREATE TABLE IF NOT EXISTS aeA ( id INTEGER, "
-     "api VARCHAR(45), lnk VARCHAR(100), aei VARCHAR(200), rr INT, poa VARCHAR(255), apn VARCHAR(100), srv VARCHAR(45), at VARCHAR(200), aa VARCHAR(100), ast INT, "
+     "api VARCHAR(45), lnk VARCHAR(100), aei VARCHAR(200), rr INT, poa VARCHAR(255), apn VARCHAR(100), nl VARCHAR(255), srv VARCHAR(45), at VARCHAR(200), aa VARCHAR(100), ast INT, "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
     {"cntA",
@@ -248,6 +248,18 @@ static const table_def_t table_definitions[] = {
 
 #define TABLE_COUNT (sizeof(table_definitions) / sizeof(table_def_t))
 
+typedef struct {
+    const char *table;
+    const char *column;
+    const char *type;
+} column_def_t;
+
+static const column_def_t added_columns[] = {
+    {"ae", "nl", "VARCHAR(255)"},
+    {"aeA", "nl", "VARCHAR(255)"},
+};
+#define ADDED_COLUMN_COUNT (sizeof(added_columns) / sizeof(column_def_t))
+
 /* Helper function to execute SQL and handle errors */
 static int execute_sql_with_error_handling(const char *sql, const char *context, char **err_msg)
 {
@@ -265,6 +277,49 @@ static int create_table(const table_def_t *table_def, char **err_msg)
     if (!execute_sql_with_error_handling(table_def->sql, table_def->name, err_msg)) {
         logger("DB", LOG_LEVEL_ERROR, "Cannot create table[%s]: %s", table_def->name, *err_msg ? *err_msg : "Unknown error");
         return 0;
+    }
+    return 1;
+}
+
+static int column_exists(const char *table, const char *column)
+{
+    char sql[128];
+    sqlite3_stmt *stmt = NULL;
+    int found = 0;
+
+    snprintf(sql, sizeof(sql), "PRAGMA table_info(%s);", table);
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        logger("DB", LOG_LEVEL_ERROR, "Cannot read columns of table[%s]: %s", table, sqlite3_errmsg(db));
+        return -1;
+    }
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const unsigned char *name = sqlite3_column_text(stmt, 1);
+        if (name && strcmp((const char *)name, column) == 0) {
+            found = 1;
+            break;
+        }
+    }
+    sqlite3_finalize(stmt);
+    return found;
+}
+
+static int add_missing_columns(char **err_msg)
+{
+    char sql[256];
+
+    for (size_t i = 0; i < ADDED_COLUMN_COUNT; i++) {
+        int exists = column_exists(added_columns[i].table, added_columns[i].column);
+        if (exists < 0) {
+            return 0;
+        }
+        if (exists) {
+            continue;
+        }
+        snprintf(sql, sizeof(sql), "ALTER TABLE %s ADD COLUMN %s %s;",
+                 added_columns[i].table, added_columns[i].column, added_columns[i].type);
+        if (!execute_sql_with_error_handling(sql, added_columns[i].table, err_msg)) {
+            return 0;
+        }
     }
     return 1;
 }
@@ -310,6 +365,12 @@ int init_dbp()
             sqlite3_close(db);
             return 0;
         }
+    }
+
+    if (!add_missing_columns(&err_msg)) {
+        sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+        sqlite3_close(db);
+        return 0;
     }
 
     // Commit transaction

@@ -227,7 +227,7 @@ static const table_def_t table_definitions[] = {
     },
     {"ae", 
      "CREATE TABLE IF NOT EXISTS ae ( id INTEGER, "
-     "api VARCHAR(45), aei VARCHAR(200), rr INT, poa VARCHAR(255), apn VARCHAR(100), srv VARCHAR(45), at VARCHAR(200), aa VARCHAR(100), ast INT, "
+     "api VARCHAR(45), aei VARCHAR(200), rr INT, poa VARCHAR(255), apn VARCHAR(100), nl VARCHAR(255), srv VARCHAR(45), at VARCHAR(200), aa VARCHAR(100), ast INT, "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
     {"cnt", 
@@ -280,7 +280,7 @@ static const table_def_t table_definitions[] = {
     },
     {"aeA", 
      "CREATE TABLE IF NOT EXISTS aeA ( id INTEGER, "
-     "api VARCHAR(45), lnk VARCHAR(100), aei VARCHAR(200), rr INT, poa VARCHAR(255), apn VARCHAR(100), srv VARCHAR(45), at VARCHAR(200), aa VARCHAR(100), ast INT, "
+     "api VARCHAR(45), lnk VARCHAR(100), aei VARCHAR(200), rr INT, poa VARCHAR(255), apn VARCHAR(100), nl VARCHAR(255), srv VARCHAR(45), at VARCHAR(200), aa VARCHAR(100), ast INT, "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
     {"cntA",
@@ -361,7 +361,7 @@ static const table_def_t table_definitions[] = {
     },
     {"ae", 
      "CREATE TABLE IF NOT EXISTS ae ( id INTEGER, "
-     "api TEXT, aei TEXT, rr INT, poa TEXT, apn TEXT, srv TEXT, at TEXT, aa TEXT, ast INT, "
+     "api TEXT, aei TEXT, rr INT, poa TEXT, apn TEXT, nl TEXT, srv TEXT, at TEXT, aa TEXT, ast INT, "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
     {"cnt", 
@@ -414,7 +414,7 @@ static const table_def_t table_definitions[] = {
     },
     {"aeA", 
      "CREATE TABLE IF NOT EXISTS aeA ( id INTEGER, "
-     "api TEXT, lnk TEXT, aei TEXT, rr INT, poa TEXT, apn TEXT, srv TEXT, at TEXT, aa TEXT, ast INT, "
+     "api TEXT, lnk TEXT, aei TEXT, rr INT, poa TEXT, apn TEXT, nl TEXT, srv TEXT, at TEXT, aa TEXT, ast INT, "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
     {"cntA",
@@ -485,6 +485,24 @@ static const table_def_t table_definitions[] = {
 #define TABLE_COUNT (sizeof(table_definitions) / sizeof(table_def_t))
 
 typedef struct {
+    const char *table;
+    const char *column;
+    const char *type;
+} column_def_t;
+
+#if PG_SCHEMA_TYPE == PG_SCHEMA_VARCHAR
+#define ADDED_STRING_COLUMN_TYPE "VARCHAR(255)"
+#else
+#define ADDED_STRING_COLUMN_TYPE "TEXT"
+#endif
+
+static const column_def_t added_columns[] = {
+    {"ae", "nl", ADDED_STRING_COLUMN_TYPE},
+    {"aeA", "nl", ADDED_STRING_COLUMN_TYPE},
+};
+#define ADDED_COLUMN_COUNT (sizeof(added_columns) / sizeof(column_def_t))
+
+typedef struct {
     const char *name;
     const char *sql;
 } index_def_t;
@@ -528,6 +546,20 @@ static int create_table(const table_def_t *table_def)
     return 1;
 }
 
+static int add_missing_columns(void)
+{
+    char sql[256];
+
+    for (size_t i = 0; i < ADDED_COLUMN_COUNT; i++) {
+        snprintf(sql, sizeof(sql), "ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s;",
+                 added_columns[i].table, added_columns[i].column, added_columns[i].type);
+        if (!execute_sql_with_error_handling(sql, added_columns[i].table)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* DB init */
 int init_dbp()
 {
@@ -564,6 +596,14 @@ int init_dbp()
             pg_unlock();
             return 0;
         }
+    }
+
+    if (!add_missing_columns()) {
+        PQexec(conn, "ROLLBACK");
+        PQfinish(conn);
+        pg_conn = NULL;
+        pg_unlock();
+        return 0;
     }
 
     // Create all indexes
