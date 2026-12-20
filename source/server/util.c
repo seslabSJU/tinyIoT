@@ -159,6 +159,9 @@ ResourceType http_parse_object_type(header_t* headers)
 	case 9:
 		ty = RT_GRP;
 		break;
+	case 14:
+		ty = RT_NOD;
+		break;
 	case 16:
 		ty = RT_CSR;
 		break;
@@ -241,6 +244,9 @@ ResourceType coap_parse_object_type(int object_type)
 	case 9:
 	case 57:
 		ty = RT_GRP;
+		break;
+	case 14:
+		ty = RT_NOD;
 		break;
 	case 16:
 	case 64:
@@ -383,6 +389,9 @@ char* get_resource_key(ResourceType ty)
 	case RT_TSA:
 		key = "m2m:tsA";
 		break;
+	case RT_NOD:
+		key = "m2m:nod";
+		break;
 	default:
 		key = "general";
 		break;
@@ -427,6 +436,8 @@ ResourceType parse_object_type_cjson(cJSON* cjson)
 		ty = RT_ACP;
 	else if (cJSON_GetObjectItem(cjson, "m2m:csr"))
 		ty = RT_CSR;
+	else if (cJSON_GetObjectItem(cjson, "m2m:nod"))
+		ty = RT_NOD;
 	else if (cJSON_GetObjectItem(cjson, "m2m:cba"))
 		ty = RT_CBA;
 	else if (cJSON_GetObjectItem(cjson, "m2m:csra"))
@@ -516,6 +527,9 @@ char* resource_identifier(ResourceType ty, char* ct)
 		break;
 	case RT_GRP:
 		strcpy(ri, "9-");
+		break;
+	case RT_NOD:
+		strcpy(ri, "14-");
 		break;
 	case RT_CSR:
 		strcpy(ri, "16-");
@@ -1284,6 +1298,35 @@ bool init_server()
 	}
 	else
 	{
+		const char *derived[] = { "srt", "srv", NULL };
+		cJSON *fresh = cJSON_CreateObject();
+		cJSON *changed = cJSON_CreateObject();
+		cJSON *now = NULL;
+		char *lt = NULL;
+
+		init_cse(fresh);
+		for (int i = 0; derived[i]; i++)
+		{
+			now = cJSON_GetObjectItem(fresh, derived[i]);
+			if (cJSON_Compare(now, cJSON_GetObjectItem(cse, derived[i]), true))
+				continue;
+			cJSON_DeleteItemFromObject(cse, derived[i]);
+			cJSON_AddItemToObject(cse, derived[i], cJSON_Duplicate(now, true));
+			cJSON_AddItemToObject(changed, derived[i], cJSON_Duplicate(now, true));
+		}
+		if (changed->child)
+		{
+			lt = get_local_time(0);
+			cJSON_DeleteItemFromObject(cse, "lt");
+			cJSON_AddStringToObject(cse, "lt", lt);
+			cJSON_AddStringToObject(changed, "lt", lt);
+			free(lt);
+			if (db_update_resource(changed, CSE_BASE_RI, RT_CSE) != 1)
+				logger("UTIL", LOG_LEVEL_ERROR, "Failed to store refreshed CSEBase attributes");
+		}
+		cJSON_Delete(fresh);
+		cJSON_Delete(changed);
+
 		cJSON* rr = cJSON_GetObjectItem(cse, "rr");
 		if (rr->valueint == 1)
 			rr->type = cJSON_True;
@@ -3463,6 +3506,8 @@ cJSON* getResource(cJSON* root, ResourceType ty)
 		return cJSON_GetObjectItem(root, "m2m:grp");
 	case RT_CSR:
 		return cJSON_GetObjectItem(root, "m2m:csr");
+	case RT_NOD:
+		return cJSON_GetObjectItem(root, "m2m:nod");
 	case RT_ACPA:
 		return cJSON_GetObjectItem(root, "m2m:acpA");
 	case RT_AEA:
@@ -5898,8 +5943,8 @@ int parsePoa(char* poa_str, Protocol* prot, char** host, int* port, char** path)
 		{"mqtt://", PROT_MQTT, 1883},
 		{"coap://", PROT_COAP, 5683},
 		{"coaps://", PROT_COAPS, 5684},
-		{"wss://", PROT_WSS, 0},
-		{"ws://", PROT_WS, 0},
+		{"wss://", PROT_WSS, 443},
+		{"ws://", PROT_WS, 80},
 	};
 	int default_port = 0;
 	char* authority = NULL;
@@ -6042,6 +6087,10 @@ bool isValidChildType(ResourceType parent, ResourceType child)
 		break;
 	case RT_GRP:
 		if (child == RT_SUB || child == RT_SMD)
+			return true;
+		break;
+	case RT_NOD:
+		if (child == RT_SUB || child == RT_SMD || child == RT_MGMTOBJ || child == RT_ACTR || child == RT_FCNT)
 			return true;
 		break;
 	case RT_CSR:

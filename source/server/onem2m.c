@@ -48,6 +48,7 @@ void init_cse(cJSON *cse)
 	cJSON_AddItemToArray(srt, cJSON_CreateNumber(RT_CIN));
 	cJSON_AddItemToArray(srt, cJSON_CreateNumber(RT_CSE));
 	cJSON_AddItemToArray(srt, cJSON_CreateNumber(RT_GRP));
+	cJSON_AddItemToArray(srt, cJSON_CreateNumber(RT_NOD));
 	cJSON_AddItemToArray(srt, cJSON_CreateNumber(RT_CSR));
 	cJSON_AddItemToArray(srt, cJSON_CreateNumber(RT_SUB));
 	cJSON_AddItemToArray(srt, cJSON_CreateNumber(RT_TS));
@@ -901,6 +902,11 @@ int create_onem2m_resource(oneM2MPrimitive *o2pt, RTNode *parent_rtnode)
 		logger("O2M", LOG_LEVEL_INFO, "Create CSR");
 		rsc = create_csr(o2pt, parent_rtnode);
 		break;
+
+	case RT_NOD:
+		logger("O2M", LOG_LEVEL_INFO, "Create NOD");
+		rsc = create_nod(o2pt, parent_rtnode);
+		break;
 	
 	case RT_TS:
 		logger("O2M", LOG_LEVEL_INFO, "Create TS");
@@ -1171,6 +1177,11 @@ int update_onem2m_resource(oneM2MPrimitive *o2pt, RTNode *target_rtnode)
 	case RT_CSR:
 		logger("O2M", LOG_LEVEL_INFO, "Update CSR");
 		rsc = update_csr(o2pt, target_rtnode);
+		break;
+
+	case RT_NOD:
+		logger("O2M", LOG_LEVEL_INFO, "Update NOD");
+		rsc = update_nod(o2pt, target_rtnode);
 		break;
 
 	case RT_FCNT:

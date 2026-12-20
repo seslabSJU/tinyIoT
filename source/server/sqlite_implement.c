@@ -239,6 +239,11 @@ static const table_def_t table_definitions[] = {
      "dgt TEXT, con TEXT, snr INT, cs INT, vrq INT, "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
+    {"nod",
+     "CREATE TABLE IF NOT EXISTS nod ( id INTEGER, "
+     "ni VARCHAR(255), hcl VARCHAR(255), hael TEXT, hsl TEXT, mgca VARCHAR(255), nty INT, daci TEXT, cstn VARCHAR(255), "
+     "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
+    },
 };
 
 #define TABLE_COUNT (sizeof(table_definitions) / sizeof(table_def_t))
@@ -418,6 +423,9 @@ char *get_table_name(ResourceType ty)
         break;
     case RT_FCNT:
         tableName = "fcnt";
+        break;
+    case RT_NOD:
+        tableName = "nod";
         break;
     }
     return tableName;
