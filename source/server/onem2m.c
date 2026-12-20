@@ -475,6 +475,8 @@ int delete_onem2m_resource(oneM2MPrimitive *o2pt, RTNode *target_rtnode)
 	return RSC_DELETED;
 }
 
+static void notify_delete_of_resource(RTNode *rtnode);
+
 int delete_process(oneM2MPrimitive *o2pt, RTNode *rtnode)
 {
 	cJSON *csr, *dcse, *dcse_item;
@@ -482,6 +484,7 @@ int delete_process(oneM2MPrimitive *o2pt, RTNode *rtnode)
 	cJSON *update_obj = NULL;
 	RTNode *ptr_rtnode = NULL;
 	int idx = 0;
+	notify_delete_of_resource(rtnode);
 	if (rtnode->child)
 	{
 		ptr_rtnode = rtnode->child;
@@ -1872,6 +1875,72 @@ int notify_via_sub(oneM2MPrimitive *o2pt, RTNode *target_rtnode)
 	cJSON_Delete(noti_cjson);
 
 	return 1;
+}
+
+static void notify_delete_of_resource(RTNode *rtnode)
+{
+	if (!rtnode || !rtnode->obj || rtnode->ty == RT_SUB || rtnode->sub_cnt <= 0)
+	{
+		return;
+	}
+
+	oneM2MPrimitive rep_o2pt = {0};
+	NodeList *node = rtnode->subs;
+
+	while (node)
+	{
+		RTNode *sub_rtnode = node->rtnode;
+		node = node->next;
+		if (!sub_rtnode || !sub_rtnode->obj || !sub_has_net(sub_rtnode->obj, NET_DELETE_OF_RESOURCE))
+		{
+			continue;
+		}
+
+		cJSON *noti_cjson = cJSON_CreateObject();
+		cJSON *sgn = cJSON_CreateObject();
+		cJSON *nev = cJSON_CreateObject();
+		cJSON *pjson = NULL;
+		cJSON_AddItemToObject(noti_cjson, "m2m:sgn", sgn);
+		cJSON_AddItemToObject(sgn, "nev", nev);
+		cJSON_AddNumberToObject(nev, "net", NET_DELETE_OF_RESOURCE);
+
+		pjson = cJSON_GetObjectItem(sub_rtnode->obj, "nct");
+		if (pjson && pjson->valueint == NCT_RESOURCE_ID)
+		{
+			cJSON *rep = cJSON_CreateObject();
+			cJSON_AddItemToObject(rep, "m2m:uri", cJSON_CreateString(rtnode->uri));
+			cJSON_AddItemToObject(nev, "rep", rep);
+		}
+		else
+		{
+			if (!rep_o2pt.response_pc)
+			{
+				rep_o2pt.rcn = RCN_ATTRIBUTES;
+				make_response_body(&rep_o2pt, rtnode);
+			}
+			if (rep_o2pt.response_pc)
+			{
+				cJSON_AddItemToObject(nev, "rep", cJSON_Duplicate(rep_o2pt.response_pc, true));
+			}
+		}
+
+		char *sur = make_subscription_reference(get_ri_rtnode(sub_rtnode));
+		cJSON_AddStringToObject(sgn, "sur", sur ? sur : sub_rtnode->uri);
+		free(sur);
+
+		if ((pjson = cJSON_GetObjectItem(sub_rtnode->obj, "cr")))
+		{
+			cJSON_AddItemToObject(sgn, "cr", cJSON_Duplicate(pjson, true));
+		}
+
+		notify_to_nu(sub_rtnode, noti_cjson, NET_DELETE_OF_RESOURCE);
+		cJSON_Delete(noti_cjson);
+	}
+
+	if (rep_o2pt.response_pc)
+	{
+		cJSON_Delete(rep_o2pt.response_pc);
+	}
 }
 
 /**
