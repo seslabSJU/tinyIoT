@@ -17,7 +17,8 @@ typedef enum
 	PROT_COAP = 3,
 	PROT_COAPS = 4,
 	PROT_WS = 5,
-	PROT_WSS = 6
+	PROT_WSS = 6,
+	PROT_HTTPS = 7
 } Protocol;
 
 typedef enum

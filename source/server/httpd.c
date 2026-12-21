@@ -17,6 +17,12 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <fcntl.h>
+#include <openssl/ssl.h>
+#include <openssl/err.h>
+
+#ifndef HTTPS_VERIFY_PEER
+#define HTTPS_VERIFY_PEER 1
+#endif
 
 #define MAX_CONNECTIONS 1024
 #define BUF_SIZE 65535
@@ -675,13 +681,20 @@ int http_notify(oneM2MPrimitive *o2pt, char *host, int port, NotiTarget *nt)
     add_header("X-M2M-RVI", from_rvi(CSE_RVI), req->headers);
     add_header("Content-Type", "application/json", req->headers);
     add_header("X-M2M-RI", o2pt->rqi, req->headers);
-    send_http_request(host, port, req, res);
+    if (nt->prot == PROT_HTTPS)
+        send_https_request(host, port, req, res);
+    else
+        send_http_request(host, port, req, res);
     logger("HTTP", LOG_LEVEL_DEBUG, "http_notify response: %d", res->status_code);
     char *ptr = search_header(res->headers, "x-m2m-rsc");
     if (ptr)
     {
         rsc = atoi(ptr);
         logger("HTTP", LOG_LEVEL_DEBUG, "value of http_notify rsc: %d", rsc);
+    }
+    else if (res->status_code >= 200 && res->status_code < 300)
+    {
+        rsc = RSC_OK;
     }
     else
     {
@@ -936,9 +949,81 @@ bool parse_http_response(HTTPResponse *res, char *packet, size_t len)
     return true;
 }
 
-int send_http_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
+static SSL_CTX *https_client_ctx(void)
+{
+    static SSL_CTX *ctx = NULL;
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+
+    pthread_mutex_lock(&lock);
+    if (!ctx)
+    {
+        ctx = SSL_CTX_new(TLS_client_method());
+        if (ctx)
+        {
+            SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+            if (HTTPS_VERIFY_PEER)
+            {
+                SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+                SSL_CTX_set_default_verify_paths(ctx);
+            }
+            else
+            {
+                SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
+            }
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    return ctx;
+}
+
+static SSL *https_connect(int sock, const char *host)
+{
+    SSL_CTX *ctx = https_client_ctx();
+    if (!ctx)
+        return NULL;
+
+    SSL *ssl = SSL_new(ctx);
+    if (!ssl)
+        return NULL;
+
+    struct in_addr addr4;
+    struct in6_addr addr6;
+    bool is_ip = inet_pton(AF_INET, host, &addr4) == 1 || inet_pton(AF_INET6, host, &addr6) == 1;
+    if (!is_ip)
+        SSL_set_tlsext_host_name(ssl, host);
+    if (HTTPS_VERIFY_PEER)
+    {
+        if (is_ip)
+            X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host);
+        else
+            SSL_set1_host(ssl, host);
+    }
+
+    SSL_set_fd(ssl, sock);
+    if (SSL_connect(ssl) != 1)
+    {
+        unsigned long err = ERR_get_error();
+        long verify = SSL_get_verify_result(ssl);
+        logger("HTTP", LOG_LEVEL_ERROR, "TLS handshake failed for host %s: %s", host,
+               verify != X509_V_OK ? X509_verify_cert_error_string(verify) : (err ? ERR_reason_error_string(err) : "connection error"));
+        ERR_clear_error();
+        SSL_free(ssl);
+        return NULL;
+    }
+    return ssl;
+}
+
+static ssize_t client_recv(int sock, SSL *ssl, char *dst, size_t len)
+{
+    if (ssl)
+        return SSL_read(ssl, dst, (int)len);
+    return recv(sock, dst, len, 0);
+}
+
+static int send_request(char *host, int port, bool use_tls, HTTPRequest *req, HTTPResponse *res)
 {
     struct sockaddr_in serv_addr;
+    SSL *ssl = NULL;
     char *bs = "";
     memset(&serv_addr, 0, sizeof(serv_addr));
     int sock = socket(PF_INET, SOCK_STREAM, 0);
@@ -981,6 +1066,17 @@ int send_http_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
         close(sock);
         return 504;
     }
+    if (use_tls)
+    {
+        ssl = https_connect(sock, host);
+        if (!ssl)
+        {
+            if (res)
+                res->status_code = 504;
+            close(sock);
+            return 504;
+        }
+    }
 
     char header[2048] = {'\0'};
     char buffer[BUF_SIZE] = {0};
@@ -1011,9 +1107,17 @@ int send_http_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
     if (req->qs == bs)
         req->qs = NULL;
 
-    send(sock, buffer, strlen(buffer), 0);
+    if (ssl)
+        SSL_write(ssl, buffer, strlen(buffer));
+    else
+        send(sock, buffer, strlen(buffer), 0);
     if (res == NULL)
     {
+        if (ssl)
+        {
+            SSL_shutdown(ssl);
+            SSL_free(ssl);
+        }
         close(sock);
         return 200;
     }
@@ -1027,7 +1131,7 @@ int send_http_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
     // the response may span several segments, same as a request
     while (total < BUF_SIZE - 1 && now_ms() < deadline)
     {
-        ssize_t n = recv(sock, buffer + total, BUF_SIZE - 1 - total, 0);
+        ssize_t n = client_recv(sock, ssl, buffer + total, BUF_SIZE - 1 - total);
         if (n <= 0)
             break;
         total += (size_t)n;
@@ -1040,6 +1144,11 @@ int send_http_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
     { // nothing arrived, or the peer closed on us
         logger("HTTP", LOG_LEVEL_ERROR, "no response from %s:%d", host, port);
         res->status_code = 500;
+        if (ssl)
+        {
+            SSL_shutdown(ssl);
+            SSL_free(ssl);
+        }
         close(sock);
         return 500;
     }
@@ -1048,6 +1157,11 @@ int send_http_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
     if (!parse_http_response(res, buffer, total))
     {
         res->status_code = 500;
+        if (ssl)
+        {
+            SSL_shutdown(ssl);
+            SSL_free(ssl);
+        }
         close(sock);
         return 500;
     }
@@ -1063,7 +1177,13 @@ int send_http_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
         if (body)
         {
             memcpy(body, hdr_end + 4, have);
-            have = recv_until(sock, body, have, want, deadline);
+            while (have < want && now_ms() < deadline)
+            {
+                ssize_t n = client_recv(sock, ssl, body + have, want - have);
+                if (n <= 0)
+                    break;
+                have += (size_t)n;
+            }
             body[have] = '\0';
             if (have < want)
                 logger("HTTP", LOG_LEVEL_ERROR, "response payload truncated: %zu of %zu bytes", have, want);
@@ -1075,8 +1195,23 @@ int send_http_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
     if (res->payload)
         normalize_payload(res->payload);
 
+    if (ssl)
+    {
+        SSL_shutdown(ssl);
+        SSL_free(ssl);
+    }
     close(sock);
     return res->status_code ? res->status_code : 0;
+}
+
+int send_http_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
+{
+    return send_request(host, port, false, req, res);
+}
+
+int send_https_request(char *host, int port, HTTPRequest *req, HTTPResponse *res)
+{
+    return send_request(host, port, true, req, res);
 }
 
 char *op_to_method(Operation op)

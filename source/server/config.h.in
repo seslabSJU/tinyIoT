@@ -28,6 +28,7 @@
 #define DEFAULT_EXPIRE_TIME -3600*24*365*2
 
 #define SOCKET_TIMEOUT 3 // seconds
+#define HTTPS_VERIFY_PEER 1
 #define MAX_URI_LENGTH 1024
 
 // AE Settings

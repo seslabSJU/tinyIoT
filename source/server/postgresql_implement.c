@@ -227,7 +227,7 @@ static const table_def_t table_definitions[] = {
     },
     {"ae", 
      "CREATE TABLE IF NOT EXISTS ae ( id INTEGER, "
-     "api VARCHAR(45), aei VARCHAR(200), rr INT, poa VARCHAR(255), apn VARCHAR(100), srv VARCHAR(45), at VARCHAR(200), aa VARCHAR(100), ast INT, "
+     "api VARCHAR(45), aei VARCHAR(200), rr INT, poa VARCHAR(255), apn VARCHAR(100), nl VARCHAR(255), srv VARCHAR(45), at VARCHAR(200), aa VARCHAR(100), ast INT, "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
     {"cnt", 
@@ -280,7 +280,7 @@ static const table_def_t table_definitions[] = {
     },
     {"aeA", 
      "CREATE TABLE IF NOT EXISTS aeA ( id INTEGER, "
-     "api VARCHAR(45), lnk VARCHAR(100), aei VARCHAR(200), rr INT, poa VARCHAR(255), apn VARCHAR(100), srv VARCHAR(45), at VARCHAR(200), aa VARCHAR(100), ast INT, "
+     "api VARCHAR(45), lnk VARCHAR(100), aei VARCHAR(200), rr INT, poa VARCHAR(255), apn VARCHAR(100), nl VARCHAR(255), srv VARCHAR(45), at VARCHAR(200), aa VARCHAR(100), ast INT, "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
     {"cntA",
@@ -331,6 +331,11 @@ static const table_def_t table_definitions[] = {
      "at VARCHAR(200), aa VARCHAR(100), ast INT, "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
+    {"nod",
+     "CREATE TABLE IF NOT EXISTS nod ( id INTEGER, "
+     "ni VARCHAR(255), hcl VARCHAR(255), hael TEXT, hsl TEXT, mgca VARCHAR(255), nty INT, daci TEXT, cstn VARCHAR(255), "
+     "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
+    },
     {"tsi",
      "CREATE TABLE IF NOT EXISTS tsi ( id INTEGER, "
      "dgt TEXT, con TEXT, snr INT, cs INT, vrq INT, "
@@ -356,7 +361,7 @@ static const table_def_t table_definitions[] = {
     },
     {"ae", 
      "CREATE TABLE IF NOT EXISTS ae ( id INTEGER, "
-     "api TEXT, aei TEXT, rr INT, poa TEXT, apn TEXT, srv TEXT, at TEXT, aa TEXT, ast INT, "
+     "api TEXT, aei TEXT, rr INT, poa TEXT, apn TEXT, nl TEXT, srv TEXT, at TEXT, aa TEXT, ast INT, "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
     {"cnt", 
@@ -409,7 +414,7 @@ static const table_def_t table_definitions[] = {
     },
     {"aeA", 
      "CREATE TABLE IF NOT EXISTS aeA ( id INTEGER, "
-     "api TEXT, lnk TEXT, aei TEXT, rr INT, poa TEXT, apn TEXT, srv TEXT, at TEXT, aa TEXT, ast INT, "
+     "api TEXT, lnk TEXT, aei TEXT, rr INT, poa TEXT, apn TEXT, nl TEXT, srv TEXT, at TEXT, aa TEXT, ast INT, "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
     {"cntA",
@@ -460,6 +465,11 @@ static const table_def_t table_definitions[] = {
      "at TEXT, aa TEXT, ast INT, "
      "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
     },
+    {"nod",
+     "CREATE TABLE IF NOT EXISTS nod ( id INTEGER, "
+     "ni TEXT, hcl TEXT, hael TEXT, hsl TEXT, mgca TEXT, nty INT, daci TEXT, cstn TEXT, "
+     "CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES general(id) ON DELETE CASCADE );"
+    },
     {"tsi",
      "CREATE TABLE IF NOT EXISTS tsi ( id INTEGER, "
      "dgt TEXT, con TEXT, snr INT, cs INT, vrq INT, "
@@ -473,6 +483,24 @@ static const table_def_t table_definitions[] = {
 #endif
 
 #define TABLE_COUNT (sizeof(table_definitions) / sizeof(table_def_t))
+
+typedef struct {
+    const char *table;
+    const char *column;
+    const char *type;
+} column_def_t;
+
+#if PG_SCHEMA_TYPE == PG_SCHEMA_VARCHAR
+#define ADDED_STRING_COLUMN_TYPE "VARCHAR(255)"
+#else
+#define ADDED_STRING_COLUMN_TYPE "TEXT"
+#endif
+
+static const column_def_t added_columns[] = {
+    {"ae", "nl", ADDED_STRING_COLUMN_TYPE},
+    {"aeA", "nl", ADDED_STRING_COLUMN_TYPE},
+};
+#define ADDED_COLUMN_COUNT (sizeof(added_columns) / sizeof(column_def_t))
 
 typedef struct {
     const char *name;
@@ -518,6 +546,20 @@ static int create_table(const table_def_t *table_def)
     return 1;
 }
 
+static int add_missing_columns(void)
+{
+    char sql[256];
+
+    for (size_t i = 0; i < ADDED_COLUMN_COUNT; i++) {
+        snprintf(sql, sizeof(sql), "ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s;",
+                 added_columns[i].table, added_columns[i].column, added_columns[i].type);
+        if (!execute_sql_with_error_handling(sql, added_columns[i].table)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* DB init */
 int init_dbp()
 {
@@ -554,6 +596,14 @@ int init_dbp()
             pg_unlock();
             return 0;
         }
+    }
+
+    if (!add_missing_columns()) {
+        PQexec(conn, "ROLLBACK");
+        PQfinish(conn);
+        pg_conn = NULL;
+        pg_unlock();
+        return 0;
     }
 
     // Create all indexes
@@ -683,8 +733,80 @@ char *get_table_name(ResourceType ty)
     case RT_TSI:
         tableName = "tsi";
         break;
+    case RT_NOD:
+        tableName = "nod";
+        break;
     }
     return tableName;
+}
+
+#define PG_OID_BOOL 16
+#define PG_OID_INT8 20
+#define PG_OID_INT2 21
+#define PG_OID_INT4 23
+#define PG_OID_FLOAT4 700
+#define PG_OID_FLOAT8 701
+#define PG_OID_NUMERIC 1700
+
+static bool pg_attr_is_numeric(ResourceType ty, const char *name)
+{
+    cJSON *decl = cJSON_GetObjectItem(cJSON_GetObjectItem(ATTRIBUTES, "general"), name);
+    if (!decl)
+        decl = cJSON_GetObjectItem(cJSON_GetObjectItem(ATTRIBUTES, get_resource_key(ty)), name);
+    return decl && (cJSON_IsNumber(decl) || cJSON_IsBool(decl));
+}
+
+static void pg_add_column(cJSON *obj, PGresult *res, int row, int col, ResourceType ty)
+{
+    const char *name = PQfname(res, col);
+    const char *value = NULL;
+    char *end = NULL;
+    cJSON *parsed = NULL;
+    long num = 0;
+
+    if (PQgetisnull(res, row, col))
+        return;
+    value = PQgetvalue(res, row, col);
+    if (!value || value[0] == '\0')
+        return;
+
+    switch (PQftype(res, col)) {
+    case PG_OID_INT8:
+    case PG_OID_INT2:
+    case PG_OID_INT4:
+        num = strtol(value, NULL, 10);
+        if (strcmp(name, "fcied") == 0)
+            cJSON_AddBoolToObject(obj, name, (int)num);
+        else
+            cJSON_AddNumberToObject(obj, name, num);
+        return;
+    case PG_OID_FLOAT4:
+    case PG_OID_FLOAT8:
+    case PG_OID_NUMERIC:
+        cJSON_AddNumberToObject(obj, name, strtod(value, NULL));
+        return;
+    case PG_OID_BOOL:
+        cJSON_AddBoolToObject(obj, name, value[0] == 't');
+        return;
+    default:
+        break;
+    }
+
+    parsed = cJSON_Parse(value);
+    if (parsed && (cJSON_IsArray(parsed) || cJSON_IsObject(parsed))) {
+        cJSON_AddItemToObject(obj, name, parsed);
+        return;
+    }
+    cJSON_Delete(parsed);
+
+    if (pg_attr_is_numeric(ty, name)) {
+        num = strtol(value, &end, 10);
+        if (end != value && *end == '\0') {
+            cJSON_AddNumberToObject(obj, name, num);
+            return;
+        }
+    }
+    cJSON_AddItemToObject(obj, name, cJSON_CreateString(value));
 }
 
 /**
@@ -732,35 +854,13 @@ cJSON *db_get_resource_by_uri(char *uri, ResourceType ty)
     resource = cJSON_CreateObject();
     int cols = PQnfields(res);
     char *colname = NULL;
-    cJSON *arr = NULL;
 
     for (int col = 0; col < cols; col++) {
         colname = PQfname(res, col);
-        char *value = PQgetvalue(res, 0, col);
 
         if (strcmp(colname, "id") == 0)
             continue;
-
-        if (value && strlen(value) > 0) {
-            // Try to parse as JSON first
-            arr = cJSON_Parse(value);
-            if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object)) {
-                cJSON_AddItemToObject(resource, colname, arr);
-            } else {
-                // Check if it's a number
-                char *endptr;
-                long num = strtol(value, &endptr, 10);
-                if (*endptr == '\0') {
-                    if (strcmp(colname, "fcied") == 0)
-                        cJSON_AddBoolToObject(resource, colname, (int)num);
-                    else
-                        cJSON_AddNumberToObject(resource, colname, num);
-                } else {
-                    cJSON_AddItemToObject(resource, colname, cJSON_CreateString(value));
-                }
-                cJSON_Delete(arr);
-            }
-        }
+        pg_add_column(resource, res, 0, col, ty);
     }
 
     PQclear(res);
@@ -831,35 +931,13 @@ cJSON *db_get_resource(char *ri, ResourceType ty)
     resource = cJSON_CreateObject();
     int cols = PQnfields(res);
     char *colname = NULL;
-    cJSON *arr = NULL;
 
     for (int col = 0; col < cols; col++) {
         colname = PQfname(res, col);
-        char *value = PQgetvalue(res, 0, col);
 
         if (strcmp(colname, "id") == 0)
             continue;
-
-        if (value && strlen(value) > 0) {
-            // Try to parse as JSON first
-            arr = cJSON_Parse(value);
-            if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object)) {
-                cJSON_AddItemToObject(resource, colname, arr);
-            } else {
-                // Check if it's a number
-                char *endptr;
-                long num = strtol(value, &endptr, 10);
-                if (*endptr == '\0') {
-                    if (strcmp(colname, "fcied") == 0)
-                        cJSON_AddBoolToObject(resource, colname, (int)num);
-                    else
-                        cJSON_AddNumberToObject(resource, colname, num);
-                } else {
-                    cJSON_AddItemToObject(resource, colname, cJSON_CreateString(value));
-                }
-                cJSON_Delete(arr);
-            }
-        }
+        pg_add_column(resource, res, 0, col, ty);
     }
 
     PQclear(res);
@@ -899,12 +977,99 @@ static char *pg_escape_string_value(const char *value)
     return escaped;
 }
 
-static char *pg_format_json_value(cJSON *obj)
+typedef struct {
+    char *buf;
+    size_t len;
+    size_t cap;
+} PgBuf;
+
+typedef struct {
+    char **values;
+    int count;
+    int cap;
+} PgParams;
+
+static bool pgbuf_add(PgBuf *b, const char *s)
 {
-    char *json_str = cJSON_PrintUnformatted(obj);
-    char *escaped = pg_escape_string_value(json_str);
-    free(json_str);
-    return escaped;
+    size_t n = strlen(s);
+    if (b->len + n + 1 > b->cap) {
+        size_t cap = b->cap ? b->cap : 256;
+        while (cap < b->len + n + 1)
+            cap *= 2;
+        char *grown = realloc(b->buf, cap);
+        if (!grown)
+            return false;
+        b->buf = grown;
+        b->cap = cap;
+    }
+    memcpy(b->buf + b->len, s, n + 1);
+    b->len += n;
+    return true;
+}
+
+static bool pg_bind(PgBuf *sql, PgParams *p, char *value)
+{
+    char placeholder[16];
+    if (p->count == p->cap) {
+        int cap = p->cap ? p->cap * 2 : 32;
+        char **grown = realloc(p->values, sizeof(char *) * cap);
+        if (!grown) {
+            free(value);
+            return false;
+        }
+        p->values = grown;
+        p->cap = cap;
+    }
+    p->values[p->count++] = value;
+    snprintf(placeholder, sizeof(placeholder), "$%d", p->count);
+    return pgbuf_add(sql, placeholder);
+}
+
+static bool pg_bind_text(PgBuf *sql, PgParams *p, const char *text)
+{
+    char *copy = text ? strdup(text) : NULL;
+    if (text && !copy)
+        return false;
+    return pg_bind(sql, p, copy);
+}
+
+static bool pg_bind_json(PgBuf *sql, PgParams *p, cJSON *item)
+{
+    char number[32];
+    char *text = NULL;
+
+    if (cJSON_IsString(item)) {
+        text = strdup(item->valuestring);
+    } else if (cJSON_IsNumber(item)) {
+        snprintf(number, sizeof(number), "%d", item->valueint);
+        text = strdup(number);
+    } else if (cJSON_IsTrue(item)) {
+        text = strdup("1");
+    } else if (cJSON_IsFalse(item)) {
+        text = strdup("0");
+    } else if (cJSON_IsArray(item) || cJSON_IsObject(item)) {
+        text = cJSON_PrintUnformatted(item);
+    } else {
+        return pg_bind(sql, p, NULL);
+    }
+    if (!text)
+        return false;
+    return pg_bind(sql, p, text);
+}
+
+static void pg_stmt_free(PgBuf *sql, PgParams *p)
+{
+    for (int i = 0; i < p->count; i++)
+        free(p->values[i]);
+    free(p->values);
+    free(sql->buf);
+    memset(p, 0, sizeof(*p));
+    memset(sql, 0, sizeof(*sql));
+}
+
+static PGresult *pg_stmt_exec(PGconn *conn, PgBuf *sql, PgParams *p)
+{
+    return PQexecParams(conn, sql->buf, p->count, NULL, (const char *const *)p->values, NULL, NULL, 0);
 }
 
 /**
@@ -916,12 +1081,13 @@ static char *pg_format_json_value(cJSON *obj)
 int db_store_resource(cJSON *obj, char *uri)
 {
     logger("DB", LOG_LEVEL_DEBUG, "Call db_store_resource with URI: %s", uri ? uri : "NULL");
-    
+
     // Debug: Print the entire resource object
     debug_print_cjson("Resource Object", obj);
-    
-    char *sql = NULL;
-    cJSON *pjson = NULL;
+
+    PgBuf sql = {0};
+    PgParams params = {0};
+    bool ok = true;
     cJSON *GENERAL_ATTR = cJSON_GetObjectItem(ATTRIBUTES, "general");
     int general_cnt = cJSON_GetArraySize(GENERAL_ATTR);
     PGresult *res;
@@ -947,7 +1113,7 @@ int db_store_resource(cJSON *obj, char *uri)
     }
     ResourceType ty = ty_obj->valueint;
     logger("DB", LOG_LEVEL_DEBUG, "Resource type: %d", ty);
-    
+
     // Debug: Print key fields
     debug_print_cjson_type_and_value("ty field", ty_obj);
     debug_print_cjson_type_and_value("ri field", cJSON_GetObjectItem(obj, "ri"));
@@ -961,6 +1127,7 @@ int db_store_resource(cJSON *obj, char *uri)
         pg_unlock();
         return -1;
     }
+    int specific_cnt = cJSON_GetArraySize(specific_attr);
 
     char *table_name = get_table_name(ty);
     if (!table_name) {
@@ -981,97 +1148,57 @@ int db_store_resource(cJSON *obj, char *uri)
         started_tx = 1;
     }
 
-    sql = malloc(4096);
-    sql[0] = '\0';
-    strcat(sql, "WITH ins AS (INSERT INTO general (");
-    for (int i = 0; i < general_cnt; i++) {
-        strcat(sql, cJSON_GetArrayItem(GENERAL_ATTR, i)->string);
-        if (i < general_cnt - 1) strcat(sql, ",");
+    ok = pgbuf_add(&sql, "WITH ins AS (INSERT INTO general (");
+    for (int i = 0; ok && i < general_cnt; i++) {
+        if (i > 0) ok = pgbuf_add(&sql, ",");
+        ok = ok && pgbuf_add(&sql, cJSON_GetArrayItem(GENERAL_ATTR, i)->string);
     }
-    strcat(sql, ") VALUES (");
-
-    for (int i = 0; i < general_cnt; i++) {
+    ok = ok && pgbuf_add(&sql, ") VALUES (");
+    for (int i = 0; ok && i < general_cnt; i++) {
         char *attr = cJSON_GetArrayItem(GENERAL_ATTR, i)->string;
-        if (strcmp(attr, "uri") == 0) {
-            char *escaped_uri = pg_escape_string_value(uri);
-            sprintf(sql + strlen(sql), "'%s'", escaped_uri);
-            free(escaped_uri);
-        } else {
-            pjson = cJSON_GetObjectItem(obj, attr);
-            if (pjson) {
-                if (cJSON_IsString(pjson)) {
-                    char *escaped = pg_escape_string_value(pjson->valuestring);
-                    sprintf(sql + strlen(sql), "'%s'", escaped);
-                    free(escaped);
-                } else if (cJSON_IsNumber(pjson)) {
-                    sprintf(sql + strlen(sql), "%d", pjson->valueint);
-                } else if (cJSON_IsTrue(pjson)) {
-                    strcat(sql, "1");
-                } else if (cJSON_IsFalse(pjson)) {
-                    strcat(sql, "0");
-                } else if (cJSON_IsArray(pjson) || cJSON_IsObject(pjson)) {
-                    char *escaped = pg_format_json_value(pjson);
-                    sprintf(sql + strlen(sql), "'%s'", escaped);
-                    free(escaped);
-                } else {
-                    strcat(sql, "NULL");
-                }
-            } else {
-                strcat(sql, "NULL");
-            }
-        }
-        if (i < general_cnt - 1) strcat(sql, ",");
+        if (i > 0) ok = pgbuf_add(&sql, ",");
+        if (strcmp(attr, "uri") == 0)
+            ok = ok && pg_bind_text(&sql, &params, uri);
+        else
+            ok = ok && pg_bind_json(&sql, &params, cJSON_GetObjectItem(obj, attr));
     }
-    strcat(sql, ") RETURNING id) INSERT INTO ");
-    strcat(sql, table_name);
-    strcat(sql, " (id, ");
-
-    for (int i = 0; i < cJSON_GetArraySize(specific_attr); i++) {
-        strcat(sql, cJSON_GetArrayItem(specific_attr, i)->string);
-        if (i < cJSON_GetArraySize(specific_attr) - 1) strcat(sql, ",");
+    ok = ok && pgbuf_add(&sql, ") RETURNING id) INSERT INTO ");
+    ok = ok && pgbuf_add(&sql, table_name);
+    ok = ok && pgbuf_add(&sql, " (id");
+    for (int i = 0; ok && i < specific_cnt; i++) {
+        ok = pgbuf_add(&sql, ",");
+        ok = ok && pgbuf_add(&sql, cJSON_GetArrayItem(specific_attr, i)->string);
     }
-    strcat(sql, ") SELECT id, ");
-
-    for (int i = 0; i < cJSON_GetArraySize(specific_attr); i++) {
-        pjson = cJSON_GetObjectItem(obj, cJSON_GetArrayItem(specific_attr, i)->string);
-        if (pjson) {
-            if (cJSON_IsString(pjson)) {
-                char *escaped = pg_escape_string_value(pjson->valuestring);
-                sprintf(sql + strlen(sql), "'%s'", escaped);
-                free(escaped);
-            } else if (cJSON_IsNumber(pjson)) {
-                sprintf(sql + strlen(sql), "%d", pjson->valueint);
-            } else if (cJSON_IsTrue(pjson)) {
-                strcat(sql, "1");
-            } else if (cJSON_IsFalse(pjson)) {
-                strcat(sql, "0");
-            } else if (cJSON_IsArray(pjson) || cJSON_IsObject(pjson)) {
-                char *escaped = pg_format_json_value(pjson);
-                sprintf(sql + strlen(sql), "'%s'", escaped);
-                free(escaped);
-            } else {
-                strcat(sql, "NULL");
-            }
-        } else {
-            strcat(sql, "NULL");
-        }
-        if (i < cJSON_GetArraySize(specific_attr) - 1) strcat(sql, ",");
+    ok = ok && pgbuf_add(&sql, ") VALUES ((SELECT id FROM ins)");
+    for (int i = 0; ok && i < specific_cnt; i++) {
+        ok = pgbuf_add(&sql, ",");
+        ok = ok && pg_bind_json(&sql, &params, cJSON_GetObjectItem(obj, cJSON_GetArrayItem(specific_attr, i)->string));
     }
-    strcat(sql, " FROM ins;");
+    ok = ok && pgbuf_add(&sql, ");");
 
-    logger("DB", LOG_LEVEL_DEBUG, "Executing General+Specific INSERT: %s", sql);
-    res = PQexec(conn, sql);
+    if (!ok) {
+        logger("DB", LOG_LEVEL_ERROR, "Failed to build insert statement: out of memory");
+        pg_stmt_free(&sql, &params);
+        if (started_tx)
+            PQclear(PQexec(conn, "ROLLBACK"));
+        pg_unlock();
+        return -1;
+    }
+
+    logger("DB", LOG_LEVEL_DEBUG, "Executing General+Specific INSERT: %s", sql.buf);
+    res = pg_stmt_exec(conn, &sql, &params);
     if (PQresultStatus(res) != PGRES_COMMAND_OK) {
         logger("DB", LOG_LEVEL_ERROR, "Failed to insert resource: %s", PQerrorMessage(conn));
-        logger("DB", LOG_LEVEL_ERROR, "Failed SQL was: %s", sql);
+        logger("DB", LOG_LEVEL_ERROR, "Failed SQL was: %s", sql.buf);
         PQclear(res);
-        free(sql);
+        pg_stmt_free(&sql, &params);
         if (started_tx)
-            PQexec(conn, "ROLLBACK");
+            PQclear(PQexec(conn, "ROLLBACK"));
         pg_unlock();
         return -1;
     }
     PQclear(res);
+    pg_stmt_free(&sql, &params);
     logger("DB", LOG_LEVEL_DEBUG, "General+Specific INSERT successful");
 
     if (started_tx) {
@@ -1079,14 +1206,12 @@ int db_store_resource(cJSON *obj, char *uri)
         if (PQresultStatus(res) != PGRES_COMMAND_OK) {
             logger("DB", LOG_LEVEL_ERROR, "Failed to commit transaction: %s", PQerrorMessage(conn));
             PQclear(res);
-            free(sql);
             pg_unlock();
             return -1;
         }
         PQclear(res);
     }
 
-    free(sql);
     logger("DB", LOG_LEVEL_DEBUG, "db_store_resource completed successfully");
     pg_unlock();
     return 1;
@@ -1095,8 +1220,9 @@ int db_store_resource(cJSON *obj, char *uri)
 int db_update_resource(cJSON *obj, char *ri, ResourceType ty)
 {
     logger("DB", LOG_LEVEL_DEBUG, "Call db_update_resource [RI]: %s", ri);
-    char *sql = NULL;
-    cJSON *pjson = NULL;
+    PgBuf sql = {0};
+    PgParams params = {0};
+    bool ok = true;
     cJSON *GENERAL_ATTR = cJSON_GetObjectItem(ATTRIBUTES, "general");
     int general_cnt = cJSON_GetArraySize(GENERAL_ATTR);
     PGresult *res;
@@ -1121,120 +1247,106 @@ int db_update_resource(cJSON *obj, char *ri, ResourceType ty)
         started_tx = 1;
     }
 
-    sql = malloc(2048);
     int has_general_updates = 0;
-    
-    // Build UPDATE statement for general table
-    sprintf(sql, "UPDATE general SET ");
-    for (int i = 0; i < general_cnt; i++) {
-        char *attr = cJSON_GetArrayItem(GENERAL_ATTR, i)->string;
-        if (cJSON_GetObjectItem(obj, attr)) {
-            if (has_general_updates > 0) strcat(sql, ", ");
-            strcat(sql, attr);
-            strcat(sql, "=");
-            
-            pjson = cJSON_GetObjectItem(obj, attr);
-            if (cJSON_IsString(pjson)) {
-                char *escaped = pg_escape_string_value(pjson->valuestring);
-                sprintf(sql + strlen(sql), "'%s'", escaped);
-                free(escaped);
-            } else if (cJSON_IsNumber(pjson)) {
-                sprintf(sql + strlen(sql), "%d", pjson->valueint);
-            } else if (cJSON_IsTrue(pjson)) {
-                strcat(sql, "1");
-            } else if (cJSON_IsFalse(pjson)) {
-                strcat(sql, "0");
-            } else if (cJSON_IsArray(pjson) || cJSON_IsObject(pjson)) {
-                char *escaped = pg_format_json_value(pjson);
-                sprintf(sql + strlen(sql), "'%s'", escaped);
-                free(escaped);
-            } else {
-                strcat(sql, "NULL");
-            }
-            has_general_updates++;
-        }
-    }
-    
-    if (has_general_updates > 0) {
-        char *escaped_ri = pg_escape_string_value(ri);
-        sprintf(sql + strlen(sql), " WHERE ri='%s';", escaped_ri);
-        free(escaped_ri);
 
-        res = PQexec(conn, sql);
+    // Build UPDATE statement for general table
+    ok = pgbuf_add(&sql, "UPDATE general SET ");
+    for (int i = 0; ok && i < general_cnt; i++) {
+        char *attr = cJSON_GetArrayItem(GENERAL_ATTR, i)->string;
+        cJSON *item = cJSON_GetObjectItem(obj, attr);
+        if (!item) continue;
+        if (has_general_updates > 0) ok = pgbuf_add(&sql, ", ");
+        ok = ok && pgbuf_add(&sql, attr);
+        ok = ok && pgbuf_add(&sql, "=");
+        ok = ok && pg_bind_json(&sql, &params, item);
+        has_general_updates++;
+    }
+
+    if (ok && has_general_updates > 0) {
+        ok = pgbuf_add(&sql, " WHERE ri=");
+        ok = ok && pg_bind_text(&sql, &params, ri);
+        ok = ok && pgbuf_add(&sql, ";");
+    }
+    if (!ok) {
+        logger("DB", LOG_LEVEL_ERROR, "Failed to build update statement: out of memory");
+        pg_stmt_free(&sql, &params);
+        if (started_tx)
+            PQclear(PQexec(conn, "ROLLBACK"));
+        pg_unlock();
+        return 0;
+    }
+
+    if (has_general_updates > 0) {
+        res = pg_stmt_exec(conn, &sql, &params);
         if (PQresultStatus(res) != PGRES_COMMAND_OK) {
             logger("DB", LOG_LEVEL_ERROR, "Failed to update general table: %s", PQerrorMessage(conn));
             PQclear(res);
-            free(sql);
+            pg_stmt_free(&sql, &params);
             if (started_tx)
-                PQexec(conn, "ROLLBACK");
+                PQclear(PQexec(conn, "ROLLBACK"));
             pg_unlock();
             return 0;
         }
         PQclear(res);
     }
+    pg_stmt_free(&sql, &params);
 
     // Update specific table
     cJSON *specific_attr = cJSON_GetObjectItem(ATTRIBUTES, get_resource_key(ty));
+    int specific_cnt = cJSON_GetArraySize(specific_attr);
     int has_specific_updates = 0;
 
     char *table_name = get_table_name(ty);
     if (!table_name) {
         logger("DB", LOG_LEVEL_ERROR, "No table name mapped for resource type %d", ty);
-        free(sql);
         if (started_tx)
-            PQexec(conn, "ROLLBACK");
+            PQclear(PQexec(conn, "ROLLBACK"));
         pg_unlock();
         return 0;
     }
 
-    sql[0] = '\0';
-    sprintf(sql, "UPDATE %s SET ", table_name);
-    for (int i = 0; i < cJSON_GetArraySize(specific_attr); i++) {
+    ok = pgbuf_add(&sql, "UPDATE ");
+    ok = ok && pgbuf_add(&sql, table_name);
+    ok = ok && pgbuf_add(&sql, " SET ");
+    for (int i = 0; ok && i < specific_cnt; i++) {
         char *attr = cJSON_GetArrayItem(specific_attr, i)->string;
-        if (cJSON_GetObjectItem(obj, attr)) {
-            if (has_specific_updates > 0) strcat(sql, ", ");
-            strcat(sql, attr);
-            strcat(sql, "=");
-            
-            pjson = cJSON_GetObjectItem(obj, attr);
-            if (cJSON_IsString(pjson)) {
-                char *escaped = pg_escape_string_value(pjson->valuestring);
-                sprintf(sql + strlen(sql), "'%s'", escaped);
-                free(escaped);
-            } else if (cJSON_IsNumber(pjson)) {
-                sprintf(sql + strlen(sql), "%d", pjson->valueint);
-            } else if (cJSON_IsTrue(pjson)) {
-                strcat(sql, "1");
-            } else if (cJSON_IsFalse(pjson)) {
-                strcat(sql, "0");
-            } else if (cJSON_IsArray(pjson) || cJSON_IsObject(pjson)) {
-                char *escaped = pg_format_json_value(pjson);
-                sprintf(sql + strlen(sql), "'%s'", escaped);
-                free(escaped);
-            } else {
-                strcat(sql, "NULL");
-            }
-            has_specific_updates++;
-        }
+        cJSON *item = cJSON_GetObjectItem(obj, attr);
+        if (!item) continue;
+        if (has_specific_updates > 0) ok = pgbuf_add(&sql, ", ");
+        ok = ok && pgbuf_add(&sql, attr);
+        ok = ok && pgbuf_add(&sql, "=");
+        ok = ok && pg_bind_json(&sql, &params, item);
+        has_specific_updates++;
     }
-    
-    if (has_specific_updates > 0) {
-        char *escaped_ri = pg_escape_string_value(ri);
-        sprintf(sql + strlen(sql), " WHERE id=(SELECT id FROM general WHERE ri='%s');", escaped_ri);
-        free(escaped_ri);
 
-        res = PQexec(conn, sql);
+    if (ok && has_specific_updates > 0) {
+        ok = pgbuf_add(&sql, " WHERE id=(SELECT id FROM general WHERE ri=");
+        ok = ok && pg_bind_text(&sql, &params, ri);
+        ok = ok && pgbuf_add(&sql, ");");
+    }
+    if (!ok) {
+        logger("DB", LOG_LEVEL_ERROR, "Failed to build update statement: out of memory");
+        pg_stmt_free(&sql, &params);
+        if (started_tx)
+            PQclear(PQexec(conn, "ROLLBACK"));
+        pg_unlock();
+        return 0;
+    }
+
+    if (has_specific_updates > 0) {
+        res = pg_stmt_exec(conn, &sql, &params);
         if (PQresultStatus(res) != PGRES_COMMAND_OK) {
             logger("DB", LOG_LEVEL_ERROR, "Failed to update %s table: %s", table_name, PQerrorMessage(conn));
             PQclear(res);
-            free(sql);
+            pg_stmt_free(&sql, &params);
             if (started_tx)
-                PQexec(conn, "ROLLBACK");
+                PQclear(PQexec(conn, "ROLLBACK"));
             pg_unlock();
             return 0;
         }
         PQclear(res);
     }
+    pg_stmt_free(&sql, &params);
 
     // Commit transaction
     if (started_tx) {
@@ -1242,14 +1354,12 @@ int db_update_resource(cJSON *obj, char *ri, ResourceType ty)
         if (PQresultStatus(res) != PGRES_COMMAND_OK) {
             logger("DB", LOG_LEVEL_ERROR, "Failed to commit transaction: %s", PQerrorMessage(conn));
             PQclear(res);
-            free(sql);
             pg_unlock();
             return 0;
         }
         PQclear(res);
     }
 
-    free(sql);
     pg_unlock();
     return 1;
 }
@@ -1389,10 +1499,9 @@ RTNode *db_get_all_resource_as_rtnode()
         return NULL;
     }
     RTNode *head = NULL, *rtnode = NULL;
-    cJSON *json, *arr;
+    cJSON *json;
 
-    // Select all resources except CIN (ty=4), Sub (ty=23) and FCIN (ty=58)
-    sprintf(sql, "SELECT * FROM general WHERE ty != 4 AND ty != 23 AND ty != 58;");
+    sprintf(sql, "SELECT * FROM general WHERE ty != 4 AND ty != 58;");
     
     res = PQexec(conn, sql);
     if (PQresultStatus(res) != PGRES_TUPLES_OK) {
@@ -1410,26 +1519,7 @@ RTNode *db_get_all_resource_as_rtnode()
         
         // Process general table columns
         for (int col = 0; col < cols; col++) {
-            char *colname = PQfname(res, col);
-            char *value = PQgetvalue(res, row, col);
-
-            if (value && strlen(value) > 0) {
-                // Try to parse as JSON first
-                arr = cJSON_Parse(value);
-                if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object)) {
-                    cJSON_AddItemToObject(json, colname, arr);
-                } else {
-                    // Check if it's a number
-                    char *endptr;
-                    long num = strtol(value, &endptr, 10);
-                    if (*endptr == '\0') {
-                        cJSON_AddNumberToObject(json, colname, num);
-                    } else {
-                        cJSON_AddItemToObject(json, colname, cJSON_CreateString(value));
-                    }
-                    cJSON_Delete(arr);
-                }
-            }
+            pg_add_column(json, res, row, col, 0);
         }
 
         // Get resource type and fetch specific table data
@@ -1458,30 +1548,9 @@ RTNode *db_get_all_resource_as_rtnode()
             int cols2 = PQnfields(res2);
             for (int col = 0; col < cols2; col++) {
                 char *colname = PQfname(res2, col);
-                char *value = PQgetvalue(res2, 0, col);
 
                 if (strcmp(colname, "id") == 0) continue;
-
-                if (value && strlen(value) > 0) {
-                    // Try to parse as JSON first
-                    arr = cJSON_Parse(value);
-                    if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object)) {
-                        cJSON_AddItemToObject(json, colname, arr);
-                    } else {
-                        // Check if it's a number
-                        char *endptr;
-                        long num = strtol(value, &endptr, 10);
-                        if (*endptr == '\0') {
-                            if (strcmp(colname, "fcied") == 0)
-                                cJSON_AddBoolToObject(json, colname, (int)num);
-                            else
-                                cJSON_AddNumberToObject(json, colname, num);
-                        } else {
-                            cJSON_AddItemToObject(json, colname, cJSON_CreateString(value));
-                        }
-                        cJSON_Delete(arr);
-                    }
-                }
+                pg_add_column(json, res2, 0, col, ty);
             }
         }
         PQclear(res2);
@@ -1543,7 +1612,7 @@ RTNode *db_get_cin_rtnode_list(RTNode *parent_rtnode)
         return NULL;
     }
     RTNode *head = NULL, *rtnode = NULL;
-    cJSON *json, *arr;
+    cJSON *json;
 
     char *escaped_pi = pg_escape_string_value(pi);
     sprintf(sql, "SELECT * FROM general, cin WHERE general.pi='%s' AND general.id=cin.id ORDER BY general.id ASC;", escaped_pi);
@@ -1565,27 +1634,9 @@ RTNode *db_get_cin_rtnode_list(RTNode *parent_rtnode)
         
         for (int col = 0; col < cols; col++) {
             char *colname = PQfname(res, col);
-            char *value = PQgetvalue(res, row, col);
 
             if (strcmp(colname, "id") == 0) continue;
-            
-            if (value && strlen(value) > 0) {
-                // Try to parse as JSON first
-                arr = cJSON_Parse(value);
-                if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object)) {
-                    cJSON_AddItemToObject(json, colname, arr);
-                } else {
-                    // Check if it's a number
-                    char *endptr;
-                    long num = strtol(value, &endptr, 10);
-                    if (*endptr == '\0') {
-                        cJSON_AddNumberToObject(json, colname, num);
-                    } else {
-                        cJSON_AddItemToObject(json, colname, cJSON_CreateString(value));
-                    }
-                    cJSON_Delete(arr);
-                }
-            }
+            pg_add_column(json, res, row, col, RT_CIN);
         }
 
         // Create RTNode and add to list
@@ -1618,7 +1669,7 @@ RTNode *db_get_latest_cins()
         return NULL;
     }
     RTNode *head = NULL, *rtnode = NULL;
-    cJSON *json, *arr;
+    cJSON *json;
 
     // Get the latest CIN (highest id) for each CNT (grouped by pi)
     sprintf(sql, "SELECT * FROM general, cin WHERE general.id IN (SELECT max(id) FROM general WHERE ty=4 GROUP BY pi) AND general.id=cin.id;");
@@ -1639,27 +1690,9 @@ RTNode *db_get_latest_cins()
         
         for (int col = 0; col < cols; col++) {
             char *colname = PQfname(res, col);
-            char *value = PQgetvalue(res, row, col);
 
             if (strcmp(colname, "id") == 0) continue;
-            
-            if (value && strlen(value) > 0) {
-                // Try to parse as JSON first
-                arr = cJSON_Parse(value);
-                if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object)) {
-                    cJSON_AddItemToObject(json, colname, arr);
-                } else {
-                    // Check if it's a number
-                    char *endptr;
-                    long num = strtol(value, &endptr, 10);
-                    if (*endptr == '\0') {
-                        cJSON_AddNumberToObject(json, colname, num);
-                    } else {
-                        cJSON_AddItemToObject(json, colname, cJSON_CreateString(value));
-                    }
-                    cJSON_Delete(arr);
-                }
-            }
+            pg_add_column(json, res, row, col, RT_CIN);
         }
 
         // Create RTNode and add to list
@@ -1694,7 +1727,7 @@ cJSON *db_get_cin_laol(RTNode *parent_rtnode, int laol)
         pg_unlock();
         return NULL;
     }
-    cJSON *json, *arr;
+    cJSON *json;
 
     // Determine order (Latest: DESC, Oldest: ASC)
     switch (laol) {
@@ -1744,27 +1777,9 @@ cJSON *db_get_cin_laol(RTNode *parent_rtnode, int laol)
     
     for (int col = 0; col < cols; col++) {
         char *colname = PQfname(res, col);
-        char *value = PQgetvalue(res, 0, col);
 
         if (strcmp(colname, "id") == 0) continue;
-        
-        if (value && strlen(value) > 0) {
-            // Try to parse as JSON first
-            arr = cJSON_Parse(value);
-            if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object)) {
-                cJSON_AddItemToObject(json, colname, arr);
-            } else {
-                // Check if it's a number
-                char *endptr;
-                long num = strtol(value, &endptr, 10);
-                if (*endptr == '\0') {
-                    cJSON_AddNumberToObject(json, colname, num);
-                } else {
-                    cJSON_AddItemToObject(json, colname, cJSON_CreateString(value));
-                }
-                cJSON_Delete(arr);
-            }
-        }
+        pg_add_column(json, res, 0, col, RT_CIN);
     }
 
     PQclear(res);
@@ -2505,58 +2520,28 @@ int db_store_fcnt_custom_attributes(const char *ri, cJSON *customAttrs)
         return 0;
     }
 
-    char *escaped_json = pg_escape_string_value(json_str);
+    const char *values[2] = { json_str, ri };
+    const char *statements[3] = {
+        "UPDATE fcnt SET custom_attrs = $1::jsonb WHERE id = (SELECT id FROM general WHERE ri = $2);",
+        "UPDATE fcin SET custom_attrs = $1::jsonb WHERE id = (SELECT id FROM general WHERE ri = $2);",
+        "UPDATE fcntA SET custom_attrs = $1::jsonb WHERE id = (SELECT id FROM general WHERE ri = $2);"
+    };
+    const char *names[3] = { "FCNT", "FCIN", "FCNTA" };
+
+    for (int i = 0; i < 3; i++) {
+        logger("DB", LOG_LEVEL_DEBUG, "db_store_fcnt_custom_attributes SQL: %s", statements[i]);
+
+        PGresult *res = PQexecParams(pg_conn, statements[i], 2, NULL, values, NULL, NULL, 0);
+        if (PQresultStatus(res) != PGRES_COMMAND_OK) {
+            logger("DB", LOG_LEVEL_ERROR, "Failed to store %s custom attributes: %s", names[i], PQerrorMessage(pg_conn));
+            PQclear(res);
+            free(json_str);
+            return 0;
+        }
+        PQclear(res);
+    }
+
     free(json_str);
-
-    if (!escaped_json) {
-        return 0;
-    }
-
-    char sql[4096] = {0};
-    sprintf(sql, "UPDATE fcnt SET custom_attrs = '%s'::jsonb WHERE id = (SELECT id FROM general WHERE ri = '%s');",
-            escaped_json, ri);
-
-    logger("DB", LOG_LEVEL_DEBUG, "db_store_fcnt_custom_attributes SQL: %s", sql);
-
-    PGresult *res = PQexec(pg_conn, sql);
-    if (PQresultStatus(res) != PGRES_COMMAND_OK) {
-        logger("DB", LOG_LEVEL_ERROR, "Failed to store FCNT custom attributes: %s", PQerrorMessage(pg_conn));
-        PQclear(res);
-        free(escaped_json);
-        return 0;
-    }
-    PQclear(res);
-
-    sprintf(sql, "UPDATE fcin SET custom_attrs = '%s'::jsonb WHERE id = (SELECT id FROM general WHERE ri = '%s');",
-            escaped_json, ri);
-
-    logger("DB", LOG_LEVEL_DEBUG, "db_store_fcnt_custom_attributes SQL (FCIN): %s", sql);
-
-    res = PQexec(pg_conn, sql);
-    if (PQresultStatus(res) != PGRES_COMMAND_OK) {
-        logger("DB", LOG_LEVEL_ERROR, "Failed to store FCIN custom attributes: %s", PQerrorMessage(pg_conn));
-        PQclear(res);
-        free(escaped_json);
-        return 0;
-    }
-
-    PQclear(res);
-
-    sprintf(sql, "UPDATE fcntA SET custom_attrs = '%s'::jsonb WHERE id = (SELECT id FROM general WHERE ri = '%s');",
-            escaped_json, ri);
-
-    logger("DB", LOG_LEVEL_DEBUG, "db_store_fcnt_custom_attributes SQL (FCNTA): %s", sql);
-
-    res = PQexec(pg_conn, sql);
-    if (PQresultStatus(res) != PGRES_COMMAND_OK) {
-        logger("DB", LOG_LEVEL_ERROR, "Failed to store FCNTA custom attributes: %s", PQerrorMessage(pg_conn));
-        PQclear(res);
-        free(escaped_json);
-        return 0;
-    }
-
-    PQclear(res);
-    free(escaped_json);
     return 1;
 }
 
@@ -2811,7 +2796,6 @@ RTNode *db_get_fcin_rtnode_list(RTNode *rtnode)
     }
 
     RTNode *head = NULL, *rtnode_ptr = NULL;
-    cJSON *arr;
 
     for (int row = 0; row < rows; row++) {
         cJSON *json = cJSON_CreateObject();
@@ -2819,27 +2803,9 @@ RTNode *db_get_fcin_rtnode_list(RTNode *rtnode)
 
         for (int col = 0; col < cols; col++) {
             char *colname = PQfname(res, col);
-            char *value = PQgetvalue(res, row, col);
 
             if (strcmp(colname, "id") == 0) continue;
-
-            if (value && strlen(value) > 0) {
-                // Try to parse as JSON first
-                arr = cJSON_Parse(value);
-                if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object)) {
-                    cJSON_AddItemToObject(json, colname, arr);
-                } else {
-                    // Check if it's a number
-                    char *endptr;
-                    long num = strtol(value, &endptr, 10);
-                    if (*endptr == '\0') {
-                        cJSON_AddNumberToObject(json, colname, num);
-                    } else {
-                        cJSON_AddItemToObject(json, colname, cJSON_CreateString(value));
-                    }
-                    cJSON_Delete(arr);
-                }
-            }
+            pg_add_column(json, res, row, col, RT_FCIN);
         }
 
         // Create RTNode and add to list
@@ -2870,7 +2836,7 @@ cJSON *db_get_fcin_laol(RTNode *parent_rtnode, int laol)
     char sql[1024] = {0};
     char *ord = NULL;
     PGresult *res;
-    cJSON *json, *arr;
+    cJSON *json;
 
     // Determine order (Latest: DESC, Oldest: ASC)
     switch (laol) {
@@ -2921,28 +2887,10 @@ cJSON *db_get_fcin_laol(RTNode *parent_rtnode, int laol)
 
     for (int col = 0; col < cols; col++) {
         char *colname = PQfname(res, col);
-        char *value = PQgetvalue(res, 0, col);
 
         if (strcmp(colname, "id") == 0) continue;
         if (strcmp(colname, "custom_attrs") == 0) continue;
-
-        if (value && strlen(value) > 0) {
-            // Try to parse as JSON first
-            arr = cJSON_Parse(value);
-            if (arr && (arr->type == cJSON_Array || arr->type == cJSON_Object)) {
-                cJSON_AddItemToObject(json, colname, arr);
-            } else {
-                // Check if it's a number
-                char *endptr;
-                long num = strtol(value, &endptr, 10);
-                if (*endptr == '\0') {
-                    cJSON_AddNumberToObject(json, colname, num);
-                } else {
-                    cJSON_AddItemToObject(json, colname, cJSON_CreateString(value));
-                }
-                cJSON_Delete(arr);
-            }
-        }
+        pg_add_column(json, res, 0, col, RT_FCIN);
     }
 
     PQclear(res);
@@ -3738,50 +3686,30 @@ static void append_forbidden(oneM2MPrimitive *o2pt, char *sql, cJSON *fc) {
 static cJSON *row_to_cjson_object(PGresult *res, int row) {
     cJSON *obj = cJSON_CreateObject();
     int ncols = PQnfields(res);
-    char *colname, *value;
+    int ty_col = PQfnumber(res, "ty");
+    ResourceType ty = 0;
+    cJSON *detail = NULL, *child = NULL, *next_node = NULL, *real_obj = NULL;
+
+    if (ty_col >= 0 && !PQgetisnull(res, row, ty_col))
+        ty = atoi(PQgetvalue(res, row, ty_col));
+
     for (int col = 0; col < ncols; col++) {
-        colname = PQfname(res, col);
-        if (strcmp(colname, "id") == 0) continue;
+        if (strcmp(PQfname(res, col), "id") == 0) continue;
+        pg_add_column(obj, res, row, col, ty);
+    }
 
-        value = PQgetvalue(res, row, col);
-        if (!value || strlen(value) == 0) continue;
-
-        cJSON *parsed = cJSON_Parse(value);
-        if (parsed && (parsed->type == cJSON_Array || parsed->type == cJSON_Object)) {
-            cJSON_AddItemToObject(obj, colname, parsed);
-        } else {
-            cJSON_Delete(parsed);
-            char *endptr;
-            long num = strtol(value, &endptr, 10);
-            if (*endptr == '\0') {
-                if (strcmp(colname, "fcied") == 0)
-                    cJSON_AddBoolToObject(obj, colname, (int)num);
-                else
-                    cJSON_AddNumberToObject(obj, colname, num);
-            } else {
-                cJSON_AddStringToObject(obj, colname, value);
-            }
+    detail = cJSON_GetObjectItem(obj, "obj");
+    child = cJSON_IsObject(detail) ? detail->child : NULL;
+    while (child != NULL) {
+        next_node = child->next;
+        if (cJSON_IsString(child)) {
+            real_obj = cJSON_Parse(child->valuestring);
+            if (real_obj && (cJSON_IsArray(real_obj) || cJSON_IsObject(real_obj)))
+                cJSON_ReplaceItemInObjectCaseSensitive(detail, child->string, real_obj);
+            else
+                cJSON_Delete(real_obj);
         }
-
-        if (strcmp(colname, "obj") == 0) {
-            cJSON *child = parsed ? parsed->child : NULL;
-            cJSON *next_node = NULL;
-
-            while (child != NULL) {
-                next_node = child->next;
-
-                if (cJSON_IsString(child)) {
-                    cJSON *real_obj = cJSON_Parse(child->valuestring);
-                    
-                    if (real_obj && (real_obj->type == cJSON_Array || real_obj->type == cJSON_Object)) {
-                        const char *key_name = child->string; 
-                        cJSON_ReplaceItemInObjectCaseSensitive(parsed, key_name, real_obj);
-                    }
-                }
-                child = next_node;
-            }
-        }
-
+        child = next_node;
     }
     return obj;
 }

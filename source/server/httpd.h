@@ -62,6 +62,7 @@ void http_forwarding(oneM2MPrimitive* o2pt, char* host, int port);
 void handle_http_request(HTTPRequest* req, int slotno);
 char* op_to_method(Operation op);
 int send_http_request(char* host, int port, HTTPRequest* req, HTTPResponse* res);
+int send_https_request(char* host, int port, HTTPRequest* req, HTTPResponse* res);
 void add_header(char* key, char* value, header_t* header);
 
 bool parse_http_request(HTTPRequest* req, char* packet, size_t len);

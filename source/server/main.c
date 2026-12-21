@@ -70,6 +70,9 @@ static const char *TSI_O[] = { "rn", "lbl", "et", "snr", NULL };
 static const char *FCNT_M[]= { "cnd", NULL };
 static const char *FCNT_O[]= { "rn", "lbl", "acpi", "et", "daci", "at", "aa", "ast",
                                "cr", "or", "nl", "mni", "mia", "mbs", NULL };
+static const char *NOD_M[] = { "ni", NULL };
+static const char *NOD_O[] = { "rn", "lbl", "acpi", "et", "daci", "cstn",
+                               "hcl", "hael", "hsl", "mgca", "nty", NULL };
 
 const CreateAttrDef M_TABLE[] = {
 	{ RT_AE,   AE_M,   AE_O   },
@@ -82,6 +85,7 @@ const CreateAttrDef M_TABLE[] = {
 	{ RT_TS,   NULL,   TS_O   },
 	{ RT_TSI,  TSI_M,  TSI_O  },
 	{ RT_FCNT, FCNT_M, FCNT_O },
+	{ RT_NOD,  NOD_M,  NOD_O  },
 	{ RT_MIXED, NULL,  NULL   },
 };
 
@@ -191,7 +195,7 @@ int main(int argc, char **argv)
 	ATTRIBUTES = cJSON_Parse(
 		"{ \
 		\"general\": {\"rn\": \"\", \"ri\": \"\", \"pi\": \"\", \"ct\": \"\", \"et\": \"\", \"lt\": \"\" , \"uri\": \"\" , \"acpi\": [\"\"], \"lbl\": [\"\"], \"ty\":0, \"memberOf\": [\"\"]}, \
-		\"m2m:ae\": {\"api\": \"\", \"aei\" : \"\", \"rr\": true, \"poa\":[\"\"], \"apn\":\"\", \"srv\":[\"\"], \"at\":[\"\"], \"aa\":[\"\"], \"ast\":0}, \
+		\"m2m:ae\": {\"api\": \"\", \"aei\" : \"\", \"rr\": true, \"poa\":[\"\"], \"apn\":\"\", \"nl\":\"\", \"srv\":[\"\"], \"at\":[\"\"], \"aa\":[\"\"], \"ast\":0}, \
 		\"m2m:cnt\": {\"cr\": null, \"mni\":0, \"mbs\":0, \"mia\":0, \"st\":0, \"cni\":0, \"cbs\":0,\"at\":[\"\"], \"aa\":[\"\"], \"ast\":0}, \
 		\"m2m:cin\": {\"cs\":0, \"cr\":null, \"con\":\"\", \"cnf\":\"\", \"st\":\"\",\"at\":[\"\"], \"aa\":[\"\"], \"ast\":0}, \
 		\"m2m:acp\": {\"pv\":{\"acr\":[{\"acor\":[\"\"],\"acop\":0, \"acco\":[{\"acip\":{\"ipv4\":[\"\"], \"ipv6\":[\"\"]}}]}]}, \"pvs\":{\"acr\":[{\"acor\":[\"\"],\"acop\":0, \"acco\":[{\"acip\":{\"ipv4\":[\"\"], \"ipv6\":[\"\"]}}]}]}, \"at\":[\"\"], \"aa\":[\"\"], \"ast\":0}, \
@@ -202,7 +206,7 @@ int main(int argc, char **argv)
 		\"m2m:acpA\": {\"lnk\":\"\", \"pv\":{\"acr\":[{\"acor\":[\"\"],\"acop\":0, \"acco\":[{\"acip\":{\"ipv4\":[\"\"], \"ipv6\":[\"\"]}}]}]}, \"pvs\":{\"acr\":[{\"acor\":[\"\"],\"acop\":0, \"acco\":[{\"acip\":{\"ipv4\":[\"\"], \"ipv6\":[\"\"]}}]}]}, \"ast\":0}, \
 		\"m2m:cbA\": {\"lnk\":\"\", \"cst\":0, \"csi\":\"\", \"srt\":[\"\"], \"poa\":[\"\"], \"srv\":[\"\"], \"rr\":true, \"ast\":0}, \
 		\"m2m:csrA\": {\"lnk\":\"\", \"cst\":0, \"poa\":[\"\"], \"cb\":\"\", \"csi\":\"\", \"mei\":\"\", \"tri\":\"\", \"rr\":true, \"nl\":\"\", \"csz\":[\"\"], \"srv\":[\"\"], \"dcse\":[\"\"], \"ast\":0}, \
-		\"m2m:aeA\": {\"lnk\":\"\", \"api\":\"\", \"aei\":\"\", \"rr\":true, \"poa\":[\"\"], \"apn\":\"\", \"srv\":[\"\"], \"ast\":0}, \
+		\"m2m:aeA\": {\"lnk\":\"\", \"api\":\"\", \"aei\":\"\", \"rr\":true, \"poa\":[\"\"], \"apn\":\"\", \"nl\":\"\", \"srv\":[\"\"], \"ast\":0}, \
 		\"m2m:cntA\": {\"lnk\":\"\", \"cr\":\"\", \"mni\":0, \"mbs\":0, \"st\":0, \"cni\":0, \"cbs\":0, \"ast\":0}, \
 		\"m2m:grpA\": {\"lnk\":\"\", \"cr\":\"\", \"mt\":0, \"cnm\":0, \"mnm\":0, \"mid\":[\"\"], \"macp\":[\"\"], \"mtv\":true, \"csy\":0, \"gn\":\"\", \"at\":[\"\"], \"aa\":[\"\"], \"ast\":0}, \
 		\"m2m:cinA\": {\"lnk\":\"\", \"cs\":0, \"cr\":\"\", \"con\":\"\", \"cnf\":\"\", \"st\":\"\", \"ast\":0}, \
@@ -211,7 +215,8 @@ int main(int argc, char **argv)
 		\"m2m:ts\": {\"cr\": null, \"mni\":0, \"mbs\":0, \"mia\":0, \"cni\":0, \"cbs\":0,\"cnf\":\"\", \"pei\":0, \"peid\":0,\"mdd\":false, \"mdn\":0, \"mdt\":0, \"mdc\":0, \"mdlt\":[\"\"], \"at\":[\"\"], \"aa\":[\"\"], \"ast\":0}, \
 		\"m2m:fcntA\": {\"lnk\":\"\", \"cnd\":\"\", \"oref\":\"\", \"nl\":\"\", \"cr\":null, \"st\":0, \"cs\":0, \"fcied\":0, \"mni\":0, \"mbs\":0, \"mia\":0, \"cni\":0, \"cbs\":0, \"loc\":\"\", \"daci\":[\"\"], \"ast\":0}, \
 		\"m2m:tsA\": {\"lnk\":\"\", \"cr\":\"\", \"mni\":0, \"mbs\":0, \"mia\":0, \"cni\":0, \"cbs\":0, \"cnf\":\"\", \"pei\":0, \"peid\":0, \"mdd\":false, \"mdn\":0, \"mdt\":0, \"ast\":0}, \
-		\"m2m:tsi\": {\"dgt\":\"\", \"con\":\"\", \"snr\":0, \"cs\":0} \
+		\"m2m:tsi\": {\"dgt\":\"\", \"con\":\"\", \"snr\":0, \"cs\":0}, \
+		\"m2m:nod\": {\"ni\":\"\", \"hcl\":\"\", \"hael\":[\"\"], \"hsl\":[\"\"], \"mgca\":\"\", \"nty\":0, \"daci\":[\"\"], \"cstn\":\"\"} \
 	 }");
 
 	if (ATTRIBUTES == NULL)
