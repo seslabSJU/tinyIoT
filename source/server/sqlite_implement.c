@@ -2400,10 +2400,10 @@ int db_store_fcnt_custom_attributes(const char *ri, cJSON *customAttrs)
 
     rc = sqlite3_step(stmt);
     sqlite3_finalize(stmt);
-    free(json_str);
 
     if (rc != SQLITE_DONE) {
         logger("DB", LOG_LEVEL_ERROR, "Failed to store FCIN custom attributes: %d", rc);
+        free(json_str);
         return 0;
     }
 
